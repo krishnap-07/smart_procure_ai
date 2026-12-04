@@ -20,7 +20,6 @@ import {
   ScatterChart,
   Scatter,
   ZAxis,
-  Cell,
 } from 'recharts';
 
 export const Analytics: React.FC = () => {

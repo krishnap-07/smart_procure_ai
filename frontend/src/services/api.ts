@@ -1,7 +1,14 @@
 import axios from 'axios';
 
+const runtimeEnv = (import.meta as ImportMeta & {
+  env?: { DEV?: boolean; VITE_API_URL?: string };
+}).env;
+
+export const API_BASE_URL =
+  runtimeEnv?.VITE_API_URL?.trim() || (runtimeEnv?.DEV ? 'http://127.0.0.1:8000' : '');
+
 const api = axios.create({
-  baseURL: (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env?.VITE_API_URL || 'http://127.0.0.1:8000',
+  baseURL: API_BASE_URL,
   timeout: 15000,
 });
 

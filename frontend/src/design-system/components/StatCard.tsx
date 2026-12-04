@@ -7,7 +7,7 @@ import { ease } from '../../lib/motion/presets';
 
 export interface StatCardProps {
   label: string;
-  value: React.ReactNode;
+  value?: React.ReactNode;
   countTo?: number;
   decimals?: number;
   formatter?: (n: number) => string;
@@ -106,7 +106,7 @@ export const StatCard: React.FC<StatCardProps> = ({
           {countTo !== undefined ? (
             <CountUp to={countTo} decimals={decimals} formatter={formatter} />
           ) : (
-            value
+            value ?? '—'
           )}
         </div>
         {sparklineData && <div className="self-end pb-[2px]">{renderSparkline()}</div>}

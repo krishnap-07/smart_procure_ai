@@ -5,7 +5,6 @@ import { Button } from '../design-system/components/Button';
 import { Badge } from '../design-system/components/Badge';
 import { Card, CardHeader, CardBody } from '../design-system/components/Card';
 import { StatCard } from '../design-system/components/StatCard';
-import { StaggerContainer, StaggerItem } from '../design-system/motion/StaggerContainer';
 import { motion } from 'framer-motion';
 import { ease, durations } from '../lib/motion/presets';
 import { mockInventory, InventoryItem } from '../data/mockData';

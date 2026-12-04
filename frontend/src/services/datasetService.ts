@@ -1,9 +1,6 @@
 import axios from 'axios';
 import Papa from 'papaparse';
-
-const API_BASE_URL =
-  (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env?.VITE_API_URL ||
-  'http://localhost:8000';
+import { API_BASE_URL } from './api';
 
 class DatasetService {
   private cache = new Map<string, Record<string, any>[]>();

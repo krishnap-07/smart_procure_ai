@@ -3,6 +3,7 @@ import { Bell, Check, X } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useStore } from '../../store/useStore';
 import { ProcurementSocket } from '../../services/websocket';
+import { API_BASE_URL } from '../../services/api';
 
 export default function NotificationCenter() {
   const notifications = useStore((state) => state.notifications);
@@ -12,10 +13,11 @@ export default function NotificationCenter() {
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
-    if (!preferences.enableRealtime) return;
+    if (!preferences.enableRealtime || !API_BASE_URL) return;
 
     const socket = new ProcurementSocket();
-    socket.connect('http://127.0.0.1:8000/ws/notifications', (event) => {
+    const socketUrl = new URL('/ws/notifications', API_BASE_URL);
+    socket.connect(socketUrl.toString(), (event) => {
       const data = JSON.parse(event.data || '{}');
       addNotification({
         id: String(Date.now()),

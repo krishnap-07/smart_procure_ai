@@ -6,8 +6,6 @@ import { Badge } from '../design-system/components/Badge';
 import { Select } from '../design-system/components/Select';
 import { Table, Column } from '../design-system/components/Table';
 import { commoditiesList, generateCommodityHistory } from '../data/mockData';
-import { motion } from 'framer-motion';
-import { ease, durations } from '../lib/motion/presets';
 import {
   XAxis,
   YAxis,
