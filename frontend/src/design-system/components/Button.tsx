@@ -26,7 +26,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(({
 }, ref) => {
   const prefersReduced = usePrefersReducedMotion();
 
-  const baseStyles = 'inline-flex items-center justify-center font-medium select-none rounded-[8px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed transition-colors cursor-pointer';
+  const baseStyles = 'inline-flex items-center justify-center font-medium select-none rounded-[8px] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed transition-colors cursor-pointer';
 
   const variants = {
     primary: 'bg-accent-primary text-white hover:bg-accent-hover active:bg-indigo-800 focus-visible:ring-accent-primary shadow-xs disabled:bg-muted disabled:text-text-disabled',
@@ -36,9 +36,9 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(({
   };
 
   const sizes = {
-    sm: 'text-[13px] h-[32px] px-[12px] gap-[6px]',
-    md: 'text-[14px] h-[38px] px-[16px] gap-[8px]',
-    lg: 'text-[14px] h-[44px] px-[20px] gap-[8px]',
+    sm: 'text-[13px] min-h-[32px] py-[5px] px-[12px] gap-[6px]',
+    md: 'text-[14px] min-h-[38px] py-[8px] px-[16px] gap-[8px]',
+    lg: 'text-[14px] min-h-[44px] py-[10px] px-[20px] gap-[8px]',
   };
 
   const motionProps = prefersReduced || disabled || loading

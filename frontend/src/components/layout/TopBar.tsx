@@ -1,10 +1,13 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Search, Bell, HelpCircle, LogOut, Settings as SettingsIcon, User, Menu } from 'lucide-react';
+import { Search, Bell, HelpCircle, LogOut, Settings as SettingsIcon, User, Menu, RefreshCw, Clock } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
 import { Avatar } from '../../design-system/components/Avatar';
+import { Badge } from '../../design-system/components/Badge';
 import { DropdownMenu } from '../../design-system/components/DropdownMenu';
-import { mockActivityFeed } from '../../data/mockData';
+import { analyticsApi } from '../../services/api';
+import { ROLE_BADGE_VARIANTS, ROLE_LABELS } from '../../utils/permissions';
+import { formatLiveClock, formatLocalDateTime } from '../../utils/dateTime';
 import { Link, useNavigate } from 'react-router-dom';
 
 export interface TopBarProps {
@@ -19,8 +22,43 @@ export const TopBar: React.FC<TopBarProps> = ({
 }) => {
   const { user, logout } = useAuthStore();
   const navigate = useNavigate();
-  const [unreadCount, setUnreadCount] = useState(3);
+  const [notifications, setNotifications] = useState<
+    { id: string; title: string; message: string; type: string; read: boolean; targetUrl?: string; createdAt: string }[]
+  >([]);
   const [showNotifications, setShowNotifications] = useState(false);
+  const [now, setNow] = useState<Date>(() => new Date());
+
+  useEffect(() => {
+    const clockTimer = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(clockTimer);
+  }, []);
+
+  const loadNotifications = () => {
+    const customerFilter = user?.role === 'customer' ? (user.full_name || user.email) : undefined;
+    analyticsApi
+      .notifications(customerFilter)
+      .then((data) => setNotifications(data))
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    loadNotifications();
+    const timer = setInterval(loadNotifications, 15000);
+    return () => clearInterval(timer);
+  }, [user?.role, user?.full_name, user?.email]);
+
+  const handleNotificationClick = async (evt: { id: string; targetUrl?: string }) => {
+    setNotifications((prev) => prev.map((n) => (n.id === evt.id ? { ...n, read: true } : n)));
+    setShowNotifications(false);
+    try {
+      await analyticsApi.markNotificationRead(evt.id);
+    } catch {
+      // ignore
+    }
+    navigate(evt.targetUrl || '/inventory');
+  };
+
+  const unreadCount = notifications.filter((n) => !n.read).length;
 
   const handleSignOut = () => {
     logout();
@@ -29,10 +67,11 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   const userSections = [
     {
-      title: user?.email,
+      title: user?.email || 'Account',
       items: [
-        { id: 'profile', label: 'My Profile', icon: <User size={15} />, onClick: () => navigate('/settings') },
-        { id: 'settings', label: 'Organization Settings', icon: <SettingsIcon size={15} />, onClick: () => navigate('/settings') },
+        { id: 'profile', label: 'My Profile & Permissions', icon: <User size={15} />, onClick: () => navigate('/settings') },
+        { id: 'settings', label: 'Role & Team Settings', icon: <SettingsIcon size={15} />, onClick: () => navigate('/settings') },
+        { id: 'switch', label: 'Switch Role / Account', icon: <RefreshCw size={15} />, onClick: handleSignOut },
       ],
     },
     {
@@ -46,16 +85,18 @@ export const TopBar: React.FC<TopBarProps> = ({
     {
       title: 'Resources',
       items: [
-        { id: 'docs', label: 'Documentation & API', icon: <HelpCircle size={15} />, onClick: () => window.open('https://smartprocure.ai/docs', '_blank') },
+        { id: 'docs', label: 'Backend API Docs (/docs)', icon: <HelpCircle size={15} />, onClick: () => window.open('http://127.0.0.1:8000/docs', '_blank') },
         { id: 'shortcuts', label: 'Keyboard Shortcuts (⌘K)', icon: <Search size={15} />, onClick: onOpenCommandPalette },
         { id: 'design-system', label: 'Design System Showcase', icon: <SettingsIcon size={15} />, onClick: () => navigate('/design-system') },
       ],
     },
   ];
 
+  const roleLabel = user ? ROLE_LABELS[user.role] : 'Guest';
+  const roleVariant = user ? ROLE_BADGE_VARIANTS[user.role] : 'neutral';
+
   return (
     <header className="h-[56px] bg-white border-b border-border-default px-[16px] sm:px-[24px] flex items-center justify-between sticky top-0 z-30 select-none">
-      {/* LEFT: Mobile hamburger + Brand logo & wordmark */}
       <div className="flex items-center gap-[12px]">
         {onToggleSidebar && (
           <button
@@ -71,16 +112,15 @@ export const TopBar: React.FC<TopBarProps> = ({
           </div>
           <div className="flex flex-col">
             <span className="text-[15px] font-semibold text-text-primary tracking-tight leading-none group-hover:text-accent-primary transition-colors">
-              SmartProcure AI
+              SmartProcure
             </span>
             <span className="text-[10px] text-text-tertiary tracking-wider uppercase font-medium mt-[2px]">
-              Enterprise Suite
+              Inventory &amp; Supply ERP
             </span>
           </div>
         </Link>
       </div>
 
-      {/* CENTER: Global search Cmd+K button */}
       <div className="flex-1 max-w-[440px] mx-[16px] hidden sm:block">
         <button
           onClick={onOpenCommandPalette}
@@ -88,7 +128,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           <div className="flex items-center gap-[8px] text-text-tertiary">
             <Search size={15} />
-            <span className="text-text-secondary">Search suppliers, orders, analytics...</span>
+            <span className="text-text-secondary">Search inventory, POs, suppliers...</span>
           </div>
           <kbd className="text-[11px] font-mono px-[6px] py-[1px] bg-white border border-border-default rounded-[4px] text-text-tertiary shadow-xs">
             ⌘K
@@ -96,9 +136,16 @@ export const TopBar: React.FC<TopBarProps> = ({
         </button>
       </div>
 
-      {/* RIGHT: Help, Notifications, User menu */}
-      <div className="flex items-center gap-[8px]">
-        {/* Help Dropdown */}
+      <div className="flex items-center gap-[10px]">
+        <div className="hidden xl:flex items-center gap-[6px] px-[10px] py-[4px] rounded-[6px] bg-subtle border border-border-default text-[12px] text-text-secondary tabular-nums">
+          <Clock size={13} className="text-text-tertiary shrink-0" />
+          <span>{formatLiveClock(now)}</span>
+        </div>
+
+        <Badge variant={roleVariant} size="sm" dot className="hidden md:inline-flex">
+          {roleLabel}
+        </Badge>
+
         <DropdownMenu
           trigger={
             <button className="w-[34px] h-[34px] rounded-[8px] text-text-secondary hover:text-text-primary hover:bg-subtle flex items-center justify-center transition-colors">
@@ -109,13 +156,9 @@ export const TopBar: React.FC<TopBarProps> = ({
           align="right"
         />
 
-        {/* Notifications Popover */}
         <div className="relative">
           <button
-            onClick={() => {
-              setShowNotifications(!showNotifications);
-              if (unreadCount > 0) setUnreadCount(0);
-            }}
+            onClick={() => setShowNotifications(!showNotifications)}
             className="w-[34px] h-[34px] rounded-[8px] text-text-secondary hover:text-text-primary hover:bg-subtle flex items-center justify-center relative transition-colors"
           >
             <Bell size={18} />
@@ -134,25 +177,43 @@ export const TopBar: React.FC<TopBarProps> = ({
                 className="absolute right-0 mt-[8px] w-[340px] bg-surface border border-border-default rounded-[12px] shadow-lg py-[8px] z-50 origin-top-right"
               >
                 <div className="px-[16px] py-[8px] border-b border-border-default flex items-center justify-between">
-                  <span className="text-[13px] font-semibold text-text-primary">System Notifications</span>
-                  <span className="text-[11px] text-text-tertiary">Real-time alerts</span>
+                  <span className="text-[13px] font-semibold text-text-primary">Warehouse & Supply Alerts</span>
+                  <span className="text-[11px] text-text-tertiary">{notifications.length} recent</span>
                 </div>
                 <div className="max-h-[300px] overflow-y-auto divide-y divide-border-default">
-                  {mockActivityFeed.slice(0, 5).map((evt) => (
-                    <div key={evt.id} className="p-[12px] px-[16px] hover:bg-subtle transition-colors">
-                      <p className="text-[13px] font-medium text-text-primary leading-[18px]">{evt.title}</p>
-                      <p className="text-[12px] text-text-secondary mt-[2px] leading-[16px] line-clamp-2">{evt.description}</p>
-                      <span className="text-[11px] text-text-tertiary mt-[4px] block">{evt.timestamp}</span>
-                    </div>
-                  ))}
+                  {notifications.length === 0 ? (
+                    <div className="p-[16px] text-[12px] text-text-tertiary text-center">No active alerts</div>
+                  ) : (
+                    notifications.slice(0, 6).map((evt) => (
+                      <div
+                        key={evt.id}
+                        onClick={() => handleNotificationClick(evt)}
+                        className={`p-[12px] px-[16px] hover:bg-subtle transition-colors cursor-pointer ${
+                          !evt.read ? 'bg-accent-subtle/30' : ''
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-[8px]">
+                          <p className="text-[13px] font-medium text-text-primary leading-[18px]">{evt.title}</p>
+                          {!evt.read && <span className="w-[6px] h-[6px] rounded-full bg-accent-primary shrink-0" />}
+                        </div>
+                        <p className="text-[12px] text-text-secondary mt-[2px] leading-[16px]">{evt.message}</p>
+                        <div className="flex items-center justify-between mt-[4px]">
+                          <span className="text-[11px] text-text-tertiary">
+                            {formatLocalDateTime(evt.createdAt)}
+                          </span>
+                          <span className="text-[11px] font-medium text-accent-primary">Open →</span>
+                        </div>
+                      </div>
+                    ))
+                  )}
                 </div>
                 <div className="p-[8px] px-[16px] border-t border-border-default bg-subtle/50 text-center">
                   <Link
-                    to="/risk"
+                    to="/inventory"
                     onClick={() => setShowNotifications(false)}
                     className="text-[12px] font-medium text-accent-primary hover:underline"
                   >
-                    View all alerts & risk monitoring →
+                    Inspect warehouse stock →
                   </Link>
                 </div>
               </motion.div>
@@ -160,19 +221,18 @@ export const TopBar: React.FC<TopBarProps> = ({
           </AnimatePresence>
         </div>
 
-        <div className="h-[20px] w-[1px] bg-border-default mx-[4px]" />
+        <div className="h-[20px] w-[1px] bg-border-default mx-[2px]" />
 
-        {/* User avatar dropdown */}
         <DropdownMenu
           trigger={
             <div className="flex items-center gap-[8px] pl-[4px] py-[4px] rounded-[8px] hover:bg-subtle cursor-pointer transition-colors">
-              <Avatar name={user?.name || 'Demo Evaluator'} size="sm" />
+              <Avatar name={user?.full_name || 'User'} size="sm" />
               <div className="hidden lg:flex flex-col text-left">
                 <span className="text-[13px] font-medium text-text-primary leading-tight">
-                  {user?.name}
+                  {user?.full_name}
                 </span>
                 <span className="text-[11px] text-text-tertiary leading-tight">
-                  {user?.role}
+                  {roleLabel}
                 </span>
               </div>
             </div>

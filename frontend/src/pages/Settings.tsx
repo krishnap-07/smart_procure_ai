@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import { PageHeader } from '../design-system/components/PageHeader';
 import { Tabs, TabItem } from '../design-system/components/Tabs';
 import { Card, CardHeader, CardBody, CardFooter } from '../design-system/components/Card';
@@ -9,51 +9,104 @@ import { Badge } from '../design-system/components/Badge';
 import { Avatar } from '../design-system/components/Avatar';
 import { Select } from '../design-system/components/Select';
 import { Table, Column } from '../design-system/components/Table';
+import { Modal } from '../design-system/components/Modal';
 import { useAuthStore } from '../store/authStore';
-import { mockUsers, UserAccount } from '../data/mockData';
-import { ShieldCheck, Key, Plus } from 'lucide-react';
+import { Plus, Lock } from 'lucide-react';
+import { authApi } from '../services/api';
+import {
+  AuthUser,
+  ROLE_BADGE_VARIANTS,
+  ROLE_DESCRIPTIONS,
+  ROLE_LABELS,
+  UserRole,
+} from '../utils/permissions';
+import toast from 'react-hot-toast';
 
 export const Settings: React.FC = () => {
-  const { user } = useAuthStore();
-  const [activeTab, setActiveTab] = useState('profile');
+  const { user, can, refreshMe } = useAuthStore();
+  const [activeTab, setActiveTab] = useState(can('users:manage') ? 'team' : 'profile');
+  const [teamUsers, setTeamUsers] = useState<AuthUser[]>([]);
+  const [isAddUserOpen, setIsAddUserOpen] = useState(false);
 
-  // Profile Form State
-  const [profileName, setProfileName] = useState(user?.name || 'Elena Rostova');
-  const [profileEmail, setProfileEmail] = useState(user?.email || 'elena.rostova@smartprocure.ai');
-  const [timezone, setTimezone] = useState('UTC-5 (Eastern Time)');
+  const [newUserForm, setNewUserForm] = useState({
+    full_name: '',
+    email: '',
+    password: '',
+    role: 'warehouse_staff' as UserRole,
+  });
 
-  // Notification toggles
+  const [timezone, setTimezone] = useState('UTC+5:30');
   const [emailAlerts, setEmailAlerts] = useState(true);
   const [riskSpikes, setRiskSpikes] = useState(true);
   const [weeklyDigest, setWeeklyDigest] = useState(false);
 
-  // Integrations state
-  const [integrations, setIntegrations] = useState([
-    { id: 'sap', name: 'SAP S/4HANA ERP', desc: 'Sync purchase orders, goods receipts, and vendor records.', connected: true },
-    { id: 'oracle', name: 'Oracle Cloud SCM', desc: 'Automate requisition approval flows and material ledgers.', connected: false },
-    { id: 'slack', name: 'Slack Procurement Alerts', desc: 'Post instant notifications when supplier risk exceeds threshold 60.', connected: true },
-    { id: 'teams', name: 'Microsoft Teams', desc: 'Executive dashboard updates and approval action cards.', connected: false },
-  ]);
+  const canManageUsers = can('users:manage');
+
+  const loadUsers = useCallback(async () => {
+    if (!canManageUsers) return;
+    try {
+      const list = await authApi.listUsers();
+      setTeamUsers(list);
+    } catch {
+      // handled gracefully
+    }
+  }, [canManageUsers]);
+
+  useEffect(() => {
+    loadUsers();
+  }, [loadUsers]);
+
+  const handleRoleChange = async (targetUser: AuthUser, newRole: UserRole) => {
+    try {
+      await authApi.updateUserRole(targetUser.id, { role: newRole });
+      toast.success(`Updated ${targetUser.full_name} to ${ROLE_LABELS[newRole]}`);
+      await loadUsers();
+      if (targetUser.id === user?.id) {
+        await refreshMe();
+      }
+    } catch (err: any) {
+      toast.error(err?.response?.data?.detail || 'Failed to update role');
+    }
+  };
+
+  const handleToggleActive = async (targetUser: AuthUser) => {
+    try {
+      await authApi.updateUserRole(targetUser.id, { is_active: !targetUser.is_active });
+      toast.success(`${targetUser.full_name} ${!targetUser.is_active ? 'activated' : 'deactivated'}`);
+      await loadUsers();
+    } catch (err: any) {
+      toast.error(err?.response?.data?.detail || 'Failed to toggle user status');
+    }
+  };
+
+  const handleCreateUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const created = await authApi.createUser(newUserForm);
+      toast.success(`Created ${created.email} (${ROLE_LABELS[created.role]})`);
+      setIsAddUserOpen(false);
+      setNewUserForm({ full_name: '', email: '', password: '', role: 'warehouse_staff' });
+      await loadUsers();
+    } catch (err: any) {
+      toast.error(err?.response?.data?.detail || 'Failed to create user');
+    }
+  };
 
   const tabs: TabItem[] = [
-    { id: 'profile', label: 'Profile' },
-    { id: 'organization', label: 'Organization' },
-    { id: 'team', label: 'Team & Roles' },
+    { id: 'team', label: 'Team & RBAC Roles' },
+    { id: 'profile', label: 'My Profile & Permissions' },
     { id: 'notifications', label: 'Notifications' },
-    { id: 'apikeys', label: 'API Keys' },
-    { id: 'billing', label: 'Billing & Plan' },
-    { id: 'integrations', label: 'Integrations' },
   ];
 
-  const teamColumns: Column<UserAccount>[] = [
+  const teamColumns: Column<AuthUser>[] = [
     {
-      key: 'name',
+      key: 'full_name',
       header: 'Member Name',
       render: (u) => (
         <div className="flex items-center gap-[10px]">
-          <Avatar name={u.name} size="sm" />
+          <Avatar name={u.full_name} size="sm" />
           <div>
-            <span className="font-medium text-text-primary block">{u.name}</span>
+            <span className="font-medium text-text-primary block">{u.full_name}</span>
             <span className="text-[12px] text-text-tertiary">{u.email}</span>
           </div>
         </div>
@@ -61,22 +114,44 @@ export const Settings: React.FC = () => {
     },
     {
       key: 'role',
-      header: 'Role Access',
-      render: (u) => <Badge variant={u.role === 'Admin' ? 'info' : 'neutral'} size="sm">{u.role}</Badge>,
+      header: 'Assigned Role',
+      render: (u) => (
+        <select
+          value={u.role}
+          onChange={(e) => handleRoleChange(u, e.target.value as UserRole)}
+          className="px-[10px] py-[6px] rounded-[6px] border border-border-default bg-white text-[12px] font-medium text-text-primary"
+        >
+          {(['admin', 'procurement_manager', 'warehouse_staff', 'analyst', 'viewer', 'customer', 'delivery_partner'] as UserRole[]).map((r) => (
+            <option key={r} value={r}>
+              {ROLE_LABELS[r]}
+            </option>
+          ))}
+        </select>
+      ),
     },
     {
-      key: 'status',
-      header: 'Status',
+      key: 'is_active',
+      header: 'Account Status',
       align: 'center',
-      render: () => <Badge variant="success" size="sm" dot>Active</Badge>,
+      render: (u) => (
+        <Badge variant={u.is_active ? 'success' : 'danger'} size="sm" dot>
+          {u.is_active ? 'Active' : 'Deactivated'}
+        </Badge>
+      ),
     },
     {
       key: 'actions',
       header: '',
       align: 'right',
-      render: () => (
-        <Button variant="ghost" size="sm" className="text-[12px] h-[28px] text-text-tertiary hover:text-text-primary">
-          Edit Role
+      render: (u) => (
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={u.id === user?.id}
+          onClick={() => handleToggleActive(u)}
+          className="text-[12px]"
+        >
+          {u.is_active ? 'Deactivate' : 'Activate'}
         </Button>
       ),
     },
@@ -85,42 +160,75 @@ export const Settings: React.FC = () => {
   return (
     <div className="space-y-[24px]">
       <PageHeader
-        title="Settings & Workspace Configuration"
-        description="Manage organizational accounts, team access privileges, security credentials, and ERP system integrations."
+        title="Settings & Role-Based Access Control"
+        description="Manage enterprise users, RBAC role assignments, permissions matrix, and notification preferences."
         breadcrumbs={[{ label: 'Dashboard', href: '/dashboard' }, { label: 'Settings' }]}
       />
 
       <Tabs tabs={tabs} activeTab={activeTab} onChange={setActiveTab} />
 
-      {/* TAB: PROFILE */}
-      {activeTab === 'profile' && (
-        <Card className="max-w-[720px]">
+      {activeTab === 'team' && (
+        <Card>
           <CardHeader
-            title="Personal Profile & Preferences"
-            description="Update your identification and regional display settings"
+            title="Team Members & Role Access Control (RBAC)"
+            description="Only System Admins can create users, change roles, or deactivate accounts."
+            action={
+              canManageUsers ? (
+                <Button variant="primary" size="sm" icon={<Plus size={14} />} onClick={() => setIsAddUserOpen(true)}>
+                  Add Team User
+                </Button>
+              ) : undefined
+            }
+          />
+          <div className="p-[20px]">
+            {canManageUsers ? (
+              <Table columns={teamColumns} data={teamUsers} keyExtractor={(u) => String(u.id)} />
+            ) : (
+              <div className="p-[28px] text-center bg-subtle rounded-[10px] border border-border-default space-y-[8px]">
+                <Lock size={24} className="mx-auto text-text-tertiary" />
+                <div className="text-[14px] font-semibold text-text-primary">Admin Access Required</div>
+                <p className="text-[13px] text-text-secondary max-w-[460px] mx-auto">
+                  You are currently signed in as <strong>{user ? ROLE_LABELS[user.role] : 'Guest'}</strong>. Sign in as{' '}
+                  <code>admin@smartprocure.ai</code> to manage user accounts and assign roles.
+                </p>
+              </div>
+            )}
+          </div>
+        </Card>
+      )}
+
+      {activeTab === 'profile' && user && (
+        <Card className="max-w-[760px]">
+          <CardHeader
+            title="Active Session & Permission Matrix"
+            description="Permissions assigned to your current workspace role"
+            action={
+              <Badge variant={ROLE_BADGE_VARIANTS[user.role]} size="md" dot>
+                {ROLE_LABELS[user.role]}
+              </Badge>
+            }
           />
           <CardBody className="space-y-[18px]">
             <div className="flex items-center gap-[16px] pb-[16px] border-b border-border-default">
-              <Avatar name={profileName} size="xl" />
+              <Avatar name={user.full_name} size="xl" />
               <div>
-                <Button variant="secondary" size="sm">
-                  Upload Photo
-                </Button>
-                <p className="text-[11px] text-text-tertiary mt-[4px]">JPG, PNG or GIF up to 2MB</p>
+                <div className="text-[16px] font-semibold text-text-primary">{user.full_name}</div>
+                <div className="text-[13px] text-text-secondary">{user.email}</div>
+                <div className="text-[12px] text-text-tertiary mt-[4px]">{ROLE_DESCRIPTIONS[user.role]}</div>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-[14px]">
-              <Input
-                label="Full Legal Name"
-                value={profileName}
-                onChange={(e) => setProfileName(e.target.value)}
-              />
-              <Input
-                label="Corporate Email Address"
-                value={profileEmail}
-                onChange={(e) => setProfileEmail(e.target.value)}
-              />
+            <div>
+              <div className="text-[12px] font-semibold text-text-primary uppercase tracking-wider mb-[8px]">
+                Granted Permissions ({user.permissions.length})
+              </div>
+              <div className="flex flex-wrap gap-[6px]">
+                {user.permissions.map((perm) => (
+                  <Badge key={perm} variant="neutral" size="sm">
+                    {perm}
+                  </Badge>
+                ))}
+              </div>
             </div>
 
             <Select
@@ -128,191 +236,86 @@ export const Settings: React.FC = () => {
               value={timezone}
               onChange={(e) => setTimezone(e.target.value)}
               options={[
+                { label: 'UTC+5:30 (India Standard Time - Mumbai)', value: 'UTC+5:30' },
                 { label: 'UTC-5 (Eastern Time - US & Canada)', value: 'UTC-5' },
                 { label: 'UTC+0 (Greenwich Mean Time - London)', value: 'UTC+0' },
                 { label: 'UTC+1 (Central European Time - Berlin)', value: 'UTC+1' },
-                { label: 'UTC+5:30 (India Standard Time - Mumbai)', value: 'UTC+5:30' },
-                { label: 'UTC+8 (Singapore, Beijing, Taipei)', value: 'UTC+8' },
-                { label: 'UTC+9 (Japan Standard Time - Tokyo)', value: 'UTC+9' },
               ]}
             />
           </CardBody>
           <CardFooter>
-            <span className="text-[12px] text-text-tertiary">Changes sync instantly across your active devices.</span>
-            <Button variant="primary" size="sm" onClick={() => alert('Profile settings updated successfully.')}>
-              Save Changes
+            <span className="text-[12px] text-text-tertiary">Permissions are enforced across all workspace operations.</span>
+            <Button variant="primary" size="sm" onClick={() => toast.success('Preferences saved')}>
+              Save Preferences
             </Button>
           </CardFooter>
         </Card>
       )}
 
-      {/* TAB: ORGANIZATION */}
-      {activeTab === 'organization' && (
-        <Card className="max-w-[720px]">
-          <CardHeader
-            title="Organization Profile"
-            description="Company identity for purchase orders and vendor correspondence"
-          />
-          <CardBody className="space-y-[16px]">
-            <Input label="Enterprise Legal Entity" defaultValue="SmartProcure Global Supply Corp" />
-            <div className="grid grid-cols-2 gap-[14px]">
-              <Input label="Industry Vertical" defaultValue="Advanced Industrial Manufacturing" />
-              <Input label="Tax Registration / VAT ID" defaultValue="US-EIN 84-2910391" />
-            </div>
-            <Input label="Corporate Headquarters Address" defaultValue="100 Enterprise Way, Suite 400, Chicago, IL 60601" />
-          </CardBody>
-          <CardFooter>
-            <span />
-            <Button variant="primary" size="sm" onClick={() => alert('Organization details saved.')}>
-              Save Organization
-            </Button>
-          </CardFooter>
-        </Card>
-      )}
-
-      {/* TAB: TEAM & ROLES */}
-      {activeTab === 'team' && (
-        <Card>
-          <CardHeader
-            title="Active Team Members & Role Privileges"
-            description="Manage RBAC access for analysts, managers, and system administrators"
-            action={
-              <Button variant="primary" size="sm" icon={<Plus size={14} />} onClick={() => alert('Opening member invite dialog...')}>
-                Invite Colleague
-              </Button>
-            }
-          />
-          <div className="p-[20px]">
-            <Table
-              columns={teamColumns}
-              data={mockUsers}
-              keyExtractor={(u) => u.id}
-            />
-          </div>
-        </Card>
-      )}
-
-      {/* TAB: NOTIFICATIONS */}
       {activeTab === 'notifications' && (
         <Card className="max-w-[720px]">
-          <CardHeader
-            title="Notification & Alert Thresholds"
-            description="Configure automated dispatch criteria for anomalous supplier activities"
-          />
+          <CardHeader title="Notification & Alert Thresholds" description="Automated alert dispatch criteria" />
           <CardBody className="space-y-[18px]">
-            <Switch
-              checked={riskSpikes}
-              onChange={setRiskSpikes}
-              label="Supplier Risk Spike Threshold Alerts"
-              description="Dispatch priority alerts when composite vendor risk jumps over 15 points in 30 days."
-            />
+            <Switch checked={riskSpikes} onChange={setRiskSpikes} label="Low Stock & Reorder Point Alerts" description="Automatically create alerts when warehouse stock drops below reorder level." />
             <div className="h-[1px] bg-border-default" />
-            <Switch
-              checked={emailAlerts}
-              onChange={setEmailAlerts}
-              label="Purchase Order SLA Breach Warnings"
-              description="Notify procurement managers when actual delivery lead time exceeds contracted SLA."
-            />
+            <Switch checked={emailAlerts} onChange={setEmailAlerts} label="Purchase Order SLA Breach Warnings" description="Notify procurement managers when delivery exceeds expected ETA." />
             <div className="h-[1px] bg-border-default" />
-            <Switch
-              checked={weeklyDigest}
-              onChange={setWeeklyDigest}
-              label="Weekly Commodity Forecasting Summary"
-              description="Receive weekly digest of 90-day price trajectories and suggested spot hedges."
-            />
+            <Switch checked={weeklyDigest} onChange={setWeeklyDigest} label="Weekly Commodity Forecasting Summary" description="Digest of 90-day commodity price trajectories." />
           </CardBody>
         </Card>
       )}
 
-      {/* TAB: API KEYS */}
-      {activeTab === 'apikeys' && (
-        <Card className="max-w-[720px]">
-          <CardHeader
-            title="Production API Keys"
-            description="Programmatic REST API tokens for integrating SmartProcure with external pipelines"
-            action={
-              <Button variant="secondary" size="sm" icon={<Key size={14} />} onClick={() => alert('New API key generated: sp_live_8492049103982')}>
-                Create Key
-              </Button>
-            }
+      <Modal
+        isOpen={isAddUserOpen}
+        onClose={() => setIsAddUserOpen(false)}
+        title="Provision New Team Member"
+        description="Creates a new team account with an assigned RBAC role."
+      >
+        <form onSubmit={handleCreateUser} className="space-y-[14px]">
+          <Input
+            label="Full Name"
+            required
+            value={newUserForm.full_name}
+            onChange={(e) => setNewUserForm({ ...newUserForm, full_name: e.target.value })}
           />
-          <CardBody className="space-y-[16px]">
-            <div className="p-[14px] bg-subtle border border-border-default rounded-[10px] flex items-center justify-between">
-              <div>
-                <span className="font-mono text-[13px] font-semibold text-text-primary">sp_live_9481028491048••••••••</span>
-                <span className="text-[12px] text-text-tertiary block mt-[2px]">Created Sep 2024 • Read/Write Scopes</span>
-              </div>
-              <Button variant="ghost" size="sm" className="text-semantic-danger hover:bg-semantic-danger-bg">
-                Revoke
-              </Button>
-            </div>
-          </CardBody>
-        </Card>
-      )}
-
-      {/* TAB: BILLING */}
-      {activeTab === 'billing' && (
-        <Card className="max-w-[720px]">
-          <CardHeader
-            title="Subscription & Capacity"
-            description="Current contract licensing and provisioned seat allocation"
+          <Input
+            label="Work Email"
+            type="email"
+            required
+            value={newUserForm.email}
+            onChange={(e) => setNewUserForm({ ...newUserForm, email: e.target.value })}
           />
-          <CardBody className="space-y-[16px]">
-            <div className="p-[16px] bg-accent-subtle/50 border border-blue-200 rounded-[10px] flex items-center justify-between">
-              <div>
-                <div className="flex items-center gap-[6px]">
-                  <ShieldCheck size={18} className="text-accent-primary" />
-                  <span className="font-semibold text-text-primary text-[15px]">Enterprise Pro Plan</span>
-                  <Badge variant="info" size="sm">Annual</Badge>
-                </div>
-                <p className="text-[13px] text-text-secondary mt-[4px]">
-                  Unlimited supplier audits, Prophet forecasting, and multi-user RBAC.
-                </p>
-              </div>
-              <div className="text-right">
-                <div className="text-[20px] font-semibold text-text-primary">$2,400 / mo</div>
-                <span className="text-[11px] text-text-tertiary">Billed annually</span>
-              </div>
-            </div>
-          </CardBody>
-        </Card>
-      )}
-
-      {/* TAB: INTEGRATIONS */}
-      {activeTab === 'integrations' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-[16px]">
-          {integrations.map((item) => (
-            <Card key={item.id}>
-              <CardBody className="space-y-[14px] flex flex-col justify-between h-full">
-                <div>
-                  <div className="flex items-center justify-between mb-[6px]">
-                    <h4 className="font-semibold text-text-primary text-[15px]">{item.name}</h4>
-                    <Badge variant={item.connected ? 'success' : 'neutral'} size="sm" dot>
-                      {item.connected ? 'Connected' : 'Disconnected'}
-                    </Badge>
-                  </div>
-                  <p className="text-[13px] text-text-secondary leading-[18px]">{item.desc}</p>
-                </div>
-
-                <div className="pt-[10px] border-t border-border-default flex items-center justify-between">
-                  <span className="text-[12px] text-text-tertiary">Real-time Webhook</span>
-                  <Button
-                    variant={item.connected ? 'secondary' : 'primary'}
-                    size="sm"
-                    onClick={() => {
-                      setIntegrations(
-                        integrations.map((i) => (i.id === item.id ? { ...i, connected: !i.connected } : i))
-                      );
-                    }}
-                  >
-                    {item.connected ? 'Configure' : 'Connect'}
-                  </Button>
-                </div>
-              </CardBody>
-            </Card>
-          ))}
-        </div>
-      )}
+          <Input
+            label="Initial Password"
+            type="password"
+            required
+            value={newUserForm.password}
+            onChange={(e) => setNewUserForm({ ...newUserForm, password: e.target.value })}
+          />
+          <Select
+            label="Assign Role"
+            value={newUserForm.role}
+            onChange={(e) => setNewUserForm({ ...newUserForm, role: e.target.value as UserRole })}
+            options={[
+              { label: 'Admin', value: 'admin' },
+              { label: 'Manager', value: 'procurement_manager' },
+              { label: 'Warehouse', value: 'warehouse_staff' },
+              { label: 'Analyst', value: 'analyst' },
+              { label: 'Viewer', value: 'viewer' },
+              { label: 'Customer', value: 'customer' },
+              { label: 'Delivery Partner', value: 'delivery_partner' },
+            ]}
+          />
+          <div className="flex justify-end gap-[10px] pt-[8px]">
+            <Button type="button" variant="secondary" onClick={() => setIsAddUserOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary">
+              Create User
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 };

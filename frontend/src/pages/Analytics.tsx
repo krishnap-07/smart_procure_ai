@@ -1,11 +1,13 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { PageHeader } from '../design-system/components/PageHeader';
 import { Card, CardHeader, CardBody } from '../design-system/components/Card';
 import { Button } from '../design-system/components/Button';
-import { Chip } from '../design-system/components/Chip';
-import { Sparkles, Download, Filter } from 'lucide-react';
+import { Badge } from '../design-system/components/Badge';
+import { Select } from '../design-system/components/Select';
+import { Tabs, TabItem } from '../design-system/components/Tabs';
+import { StatCard } from '../design-system/components/StatCard';
+import { Download, FileSpreadsheet, FileText, Layers, ShoppingCart, TrendingUp, Users } from 'lucide-react';
 import { motion } from 'framer-motion';
-import { StaggerContainer, StaggerItem } from '../design-system/motion/StaggerContainer';
 import { ease, durations } from '../lib/motion/presets';
 import {
   BarChart,
@@ -17,276 +19,707 @@ import {
   ResponsiveContainer,
   LineChart,
   Line,
-  ScatterChart,
-  Scatter,
-  ZAxis,
+  PieChart,
+  Pie,
+  Cell,
+  Legend,
 } from 'recharts';
+import {
+  BackendInventoryItem,
+  BackendPurchaseOrder,
+  BackendSalesOrder,
+  BackendSupplier,
+  inventoryApi,
+  ordersApi,
+  salesOrdersApi,
+  StockMovementRecord,
+  suppliersApi,
+} from '../services/api';
+import { downloadCSV, downloadExcel, downloadReportPDF } from '../utils/exportData';
+import toast from 'react-hot-toast';
+
+type ReportPeriod = '7d' | '30d' | '60d' | '90d' | '1y';
+
+const PERIOD_OPTIONS: { id: ReportPeriod; label: string; days: number }[] = [
+  { id: '7d', label: 'Weekly', days: 7 },
+  { id: '30d', label: '30 Days', days: 30 },
+  { id: '60d', label: '60 Days', days: 60 },
+  { id: '90d', label: '90 Days', days: 90 },
+  { id: '1y', label: '1 Year', days: 365 },
+];
 
 export const Analytics: React.FC = () => {
-  const [period, setPeriod] = useState<'7d' | '30d' | '90d' | '12m' | 'YTD'>('12m');
-  const [selectedCommodity, setSelectedCommodity] = useState<string>('ALL');
+  const [period, setPeriod] = useState<ReportPeriod>('30d');
+  const [reportTab, setReportTab] = useState<'overview' | 'inventory' | 'customers'>('overview');
+  const [selectedCustomer, setSelectedCustomer] = useState<string>('ALL');
+  const [exportingPdf, setExportingPdf] = useState(false);
 
-  // Spend by Category (USD Millions)
-  const categorySpendData = [
-    { category: 'Steel & Heavy Metals', spend: 94.5 },
-    { category: 'Semiconductors', spend: 68.4 },
-    { category: 'Chemicals & Polymers', spend: 52.8 },
-    { category: 'Copper Cathodes', spend: 41.2 },
-    { category: 'Aluminum Ingots', spend: 38.6 },
-    { category: 'Lithium & Battery', spend: 28.5 },
-    { category: 'Timber & Materials', spend: 18.2 },
-  ];
+  const reportVisualRef = useRef<HTMLDivElement>(null);
 
-  // Performance Distribution (Histogram bins)
-  const performanceDistData = [
-    { scoreRange: '60-70%', count: 4 },
-    { scoreRange: '70-80%', count: 8 },
-    { scoreRange: '80-85%', count: 18 },
-    { scoreRange: '85-90%', count: 42 },
-    { scoreRange: '90-95%', count: 86 },
-    { scoreRange: '95-100%', count: 56 },
-  ];
+  const [inventory, setInventory] = useState<BackendInventoryItem[]>([]);
+  const [orders, setOrders] = useState<BackendPurchaseOrder[]>([]);
+  const [salesOrders, setSalesOrders] = useState<BackendSalesOrder[]>([]);
+  const [suppliers, setSuppliers] = useState<BackendSupplier[]>([]);
+  const [movements, setMovements] = useState<StockMovementRecord[]>([]);
+  const [loading, setLoading] = useState(true);
 
-  // Delivery Time Trends (Days)
-  const deliveryTrendsData = [
-    { month: 'Oct', target: 20, actual: 23 },
-    { month: 'Nov', target: 20, actual: 22 },
-    { month: 'Dec', target: 20, actual: 25 },
-    { month: 'Jan', target: 20, actual: 21 },
-    { month: 'Feb', target: 20, actual: 19 },
-    { month: 'Mar', target: 20, actual: 18 },
-    { month: 'Apr', target: 20, actual: 19 },
-    { month: 'May', target: 20, actual: 17 },
-  ];
+  useEffect(() => {
+    Promise.all([
+      inventoryApi.list(),
+      ordersApi.list(),
+      salesOrdersApi.list(),
+      suppliersApi.list(),
+      inventoryApi.movements(),
+    ])
+      .then(([invRes, poList, soList, supList, movList]) => {
+        setInventory(invRes.items);
+        setOrders(poList);
+        setSalesOrders(soList);
+        setSuppliers(supList);
+        setMovements(movList);
+      })
+      .catch(() => toast.error('Failed to load reports data'))
+      .finally(() => setLoading(false));
+  }, []);
 
-  // Price Volatility Scatter (Spend vs Volatility %)
-  const priceVolatilityData = [
-    { name: 'Lithium Hydroxide', spend: 24.7, volatility: 28.4 },
-    { name: 'Hot Rolled Steel', spend: 34.8, volatility: 12.2 },
-    { name: 'Silicon Wafers', spend: 68.4, volatility: 8.5 },
-    { name: 'Copper Cathodes', spend: 36.7, volatility: 18.0 },
-    { name: 'Class 1 Nickel', spend: 41.2, volatility: 24.5 },
-    { name: 'Structural Timber', spend: 18.2, volatility: 9.8 },
-    { name: 'Polymer Resins', spend: 33.7, volatility: 11.0 },
+  const periodMeta = PERIOD_OPTIONS.find((p) => p.id === period) || PERIOD_OPTIONS[0];
+  const cutoffDate = useMemo(() => {
+    const d = new Date();
+    d.setDate(d.getDate() - periodMeta.days);
+    return d;
+  }, [periodMeta.days]);
+
+  const inPeriod = (dateStr?: string | null) => {
+    if (!dateStr) return true;
+    const parsed = new Date(dateStr.includes('T') ? dateStr : `${dateStr}T00:00:00`);
+    return Number.isNaN(parsed.getTime()) ? true : parsed >= cutoffDate;
+  };
+
+  const periodMovements = useMemo(
+    () => movements.filter((m) => inPeriod(m.created_at)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [movements, cutoffDate],
+  );
+
+  const periodPurchaseOrders = useMemo(
+    () => orders.filter((o) => inPeriod(o.order_date)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [orders, cutoffDate],
+  );
+
+  const periodSalesOrders = useMemo(
+    () => salesOrders.filter((so) => inPeriod(so.order_date)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [salesOrders, cutoffDate],
+  );
+
+  const inventoryReportRows = useMemo(() => {
+    const addedMap = new Map<string, number>();
+    const deductedMap = new Map<string, number>();
+    for (const m of periodMovements) {
+      const delta = m.balance_after - m.balance_before;
+      if (delta > 0 || m.movement_type === 'INBOUND' || m.movement_type === 'RETURN') {
+        addedMap.set(m.sku, (addedMap.get(m.sku) || 0) + (delta > 0 ? delta : m.quantity));
+      } else if (delta < 0 || m.movement_type === 'OUTBOUND' || m.movement_type === 'SCRAP') {
+        deductedMap.set(m.sku, (deductedMap.get(m.sku) || 0) + (delta < 0 ? Math.abs(delta) : m.quantity));
+      }
+    }
+    return inventory.map((i) => ({
+      sku: i.sku,
+      name: i.name,
+      category: i.category,
+      location: i.warehouse_location,
+      added: Math.round((addedMap.get(i.sku) || 0) * 100) / 100,
+      deducted: Math.round((deductedMap.get(i.sku) || 0) * 100) / 100,
+      current_stock: i.current_stock,
+      reorder_level: i.reorder_level,
+      unit: i.unit,
+      total_value: i.total_value,
+      status: i.status,
+    }));
+  }, [inventory, periodMovements]);
+
+  const customerNames = useMemo(() => {
+    const unique = Array.from(new Set(salesOrders.map((s) => s.customer_name)));
+    return [{ label: 'All Customers', value: 'ALL' }, ...unique.map((n) => ({ label: n, value: n }))];
+  }, [salesOrders]);
+
+  const filteredCustomerOrders = useMemo(() => {
+    if (selectedCustomer === 'ALL') return periodSalesOrders;
+    return periodSalesOrders.filter((s) => s.customer_name === selectedCustomer);
+  }, [periodSalesOrders, selectedCustomer]);
+
+  const customerChartData = useMemo(() => {
+    const map = new Map<string, { name: string; revenue: number; quantity: number }>();
+    for (const so of filteredCustomerOrders) {
+      if (so.status === 'cancelled') continue;
+      const key = selectedCustomer === 'ALL' ? so.customer_name : so.item_name;
+      const entry = map.get(key) || { name: key, revenue: 0, quantity: 0 };
+      entry.revenue += so.total_amount;
+      entry.quantity += so.quantity;
+      map.set(key, entry);
+    }
+    return Array.from(map.values());
+  }, [filteredCustomerOrders, selectedCustomer]);
+
+  const categorySpendData = useMemo(() => {
+    const map = new Map<string, { category: string; inventoryK: number; orderSpendK: number }>();
+    for (const item of inventory) {
+      const entry = map.get(item.category) || { category: item.category, inventoryK: 0, orderSpendK: 0 };
+      entry.inventoryK += item.total_value / 1000;
+      map.set(item.category, entry);
+    }
+    for (const po of periodPurchaseOrders) {
+      if (po.status === 'cancelled') continue;
+      const cat = po.commodity || 'General';
+      const entry = map.get(cat) || { category: cat, inventoryK: 0, orderSpendK: 0 };
+      entry.orderSpendK += po.total_amount / 1000;
+      map.set(cat, entry);
+    }
+    return Array.from(map.values()).map((r) => ({
+      category: r.category,
+      inventoryK: Math.round(r.inventoryK),
+      orderSpendK: Math.round(r.orderSpendK),
+    }));
+  }, [inventory, periodPurchaseOrders]);
+
+  const poStatusChartData = useMemo(() => {
+    const colors: Record<string, string> = {
+      delivered: '#15803D',
+      'in-transit': '#2563EB',
+      approved: '#0891B2',
+      pending: '#D97706',
+      delayed: '#B91C1C',
+      cancelled: '#71717A',
+    };
+    const counts = new Map<string, number>();
+    for (const po of periodPurchaseOrders) {
+      counts.set(po.status, (counts.get(po.status) || 0) + 1);
+    }
+    return Array.from(counts.entries()).map(([name, value]) => ({
+      name,
+      value,
+      color: colors[name] || '#64748B',
+    }));
+  }, [periodPurchaseOrders]);
+
+  const deliveryStatusChartData = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const so of periodSalesOrders) {
+      const label = (so.delivery_status || 'unassigned').replace(/_/g, ' ');
+      counts.set(label, (counts.get(label) || 0) + 1);
+    }
+    return Array.from(counts.entries()).map(([status, count]) => ({ status, count }));
+  }, [periodSalesOrders]);
+
+  const totalInventoryVal = inventory.reduce((acc, i) => acc + i.total_value, 0);
+  const totalAddedPeriod = inventoryReportRows.reduce((acc, r) => acc + r.added, 0);
+  const totalDeductedPeriod = inventoryReportRows.reduce((acc, r) => acc + r.deducted, 0);
+  const totalCustomerRevenue = filteredCustomerOrders
+    .filter((o) => o.status !== 'cancelled')
+    .reduce((acc, o) => acc + o.total_amount, 0);
+  const totalPoSpend = periodPurchaseOrders
+    .filter((o) => o.status !== 'cancelled')
+    .reduce((acc, o) => acc + o.total_amount, 0);
+
+  const handleDownloadCSV = () => {
+    if (reportTab === 'customers') {
+      const label = selectedCustomer === 'ALL' ? 'all_customers' : selectedCustomer.replace(/\s+/g, '_').toLowerCase();
+      downloadCSV(
+        `smartprocure_customer_report_${label}_${period}.csv`,
+        filteredCustomerOrders.map((o) => ({
+          Sales_Order: o.so_number,
+          Customer: o.customer_name,
+          SKU: o.sku,
+          Item: o.item_name,
+          Quantity: o.quantity,
+          Unit: o.unit,
+          Unit_Price_USD: o.unit_price,
+          Total_USD: o.total_amount,
+          Status: o.status,
+          Order_Date: o.order_date,
+        })),
+      );
+      toast.success('Customer Report CSV downloaded');
+      return;
+    }
+
+    downloadCSV(
+      `smartprocure_inventory_report_${period}.csv`,
+      inventoryReportRows.map((r) => ({
+        SKU: r.sku,
+        Item: r.name,
+        Category: r.category,
+        Location: r.location,
+        Added_Stock: r.added,
+        Deducted_Stock: r.deducted,
+        Current_Stock: r.current_stock,
+        Reorder_Point: r.reorder_level,
+        Unit: r.unit,
+        Value_USD: r.total_value,
+        Status: r.status,
+      })),
+    );
+    toast.success('Inventory Report CSV downloaded');
+  };
+
+  const handleDownloadExcel = () => {
+    downloadExcel(`smartprocure_full_report_${period}.xlsx`, [
+      {
+        name: 'Dashboard Summary',
+        rows: [
+          { Metric: 'Report Period', Value: periodMeta.label },
+          { Metric: 'Total Inventory Holding Value (USD)', Value: totalInventoryVal },
+          { Metric: 'Total Tracked SKUs', Value: inventory.length },
+          { Metric: `Stock Added (${periodMeta.label})`, Value: `+${totalAddedPeriod}` },
+          { Metric: `Stock Deducted (${periodMeta.label})`, Value: `-${totalDeductedPeriod}` },
+          { Metric: `Purchase Order Spend (${periodMeta.label})`, Value: totalPoSpend },
+          { Metric: `Customer Sales Revenue (${periodMeta.label})`, Value: totalCustomerRevenue },
+          { Metric: 'Active Suppliers', Value: suppliers.length },
+        ],
+      },
+      {
+        name: 'Category Breakdown',
+        rows: categorySpendData.map((c) => ({
+          Category: c.category,
+          Inventory_Value_K_USD: c.inventoryK,
+          PO_Spend_K_USD: c.orderSpendK,
+        })),
+      },
+      {
+        name: 'Inventory Report',
+        rows: inventoryReportRows.map((r) => ({
+          SKU: r.sku,
+          Material: r.name,
+          Category: r.category,
+          Location: r.location,
+          Added_Stock: r.added,
+          Deducted_Stock: r.deducted,
+          Current_Stock: r.current_stock,
+          Reorder_Point: r.reorder_level,
+          Unit: r.unit,
+          Holding_Value_USD: r.total_value,
+          Status: r.status,
+        })),
+      },
+      {
+        name: 'Customer Orders',
+        rows: filteredCustomerOrders.map((o) => ({
+          Sales_Order: o.so_number,
+          Customer: o.customer_name,
+          SKU: o.sku,
+          Material: o.item_name,
+          Quantity: o.quantity,
+          Unit: o.unit,
+          Unit_Price_USD: o.unit_price,
+          Total_USD: o.total_amount,
+          Status: o.status,
+          Date: o.order_date,
+        })),
+      },
+      {
+        name: 'Purchase Orders',
+        rows: periodPurchaseOrders.map((o) => ({
+          PO_Number: o.po_number,
+          Supplier: o.supplier_name,
+          SKU: o.sku || '',
+          Item: o.item_description,
+          Quantity: o.quantity,
+          Total_USD: o.total_amount,
+          Status: o.status,
+          Order_Date: o.order_date,
+        })),
+      },
+      {
+        name: 'Stock Transactions',
+        rows: periodMovements.map((m) => ({
+          Time: m.created_at,
+          SKU: m.sku,
+          Item: m.item_name,
+          Type: m.movement_type,
+          Added_or_Deducted: m.balance_after - m.balance_before,
+          Before: m.balance_before,
+          After: m.balance_after,
+          Operator: m.performed_by,
+        })),
+      },
+    ]);
+    toast.success('Complete Excel workbook (.xlsx) downloaded');
+  };
+
+  const handleDownloadPDF = async () => {
+    setExportingPdf(true);
+    try {
+      if (reportTab === 'customers') {
+        await downloadReportPDF(
+          `smartprocure_customer_report_${period}.pdf`,
+          `Customer Sales & Dashboard Report (${selectedCustomer === 'ALL' ? 'All Customers' : selectedCustomer} • ${periodMeta.label})`,
+          [
+            `Period: ${periodMeta.label} | Customer Filter: ${selectedCustomer === 'ALL' ? 'All Customers' : selectedCustomer}`,
+            `Total Customer Orders: ${filteredCustomerOrders.length} | Customer Revenue: $${totalCustomerRevenue.toLocaleString()}`,
+            `Inventory Value: $${totalInventoryVal.toLocaleString()} | Stock Added: +${totalAddedPeriod} | Deducted: -${totalDeductedPeriod}`,
+          ],
+          'Customer Sales Order Table',
+          filteredCustomerOrders.map((o) => [
+            o.so_number,
+            o.customer_name,
+            o.item_name,
+            `${o.quantity} ${o.unit}`,
+            `$${o.total_amount.toLocaleString()}`,
+            o.status,
+          ]),
+          ['SO #', 'Customer', 'Item', 'Qty', 'Total', 'Status'],
+          reportVisualRef.current,
+        );
+      } else {
+        await downloadReportPDF(
+          `smartprocure_dashboard_report_${period}.pdf`,
+          `SmartProcure Dashboard & Inventory Report (${periodMeta.label})`,
+          [
+            `Period: ${periodMeta.label} | Total Holding Value: $${totalInventoryVal.toLocaleString()} (${inventory.length} SKUs)`,
+            `Stock Added: +${totalAddedPeriod} | Stock Deducted: -${totalDeductedPeriod}`,
+            `PO Spend: $${totalPoSpend.toLocaleString()} | Customer Revenue: $${totalCustomerRevenue.toLocaleString()}`,
+          ],
+          'Inventory Added vs Deducted Table',
+          inventoryReportRows.map((r) => [
+            r.sku,
+            r.name,
+            `+${r.added}`,
+            `-${r.deducted}`,
+            `${r.current_stock} ${r.unit}`,
+            r.status,
+          ]),
+          ['SKU', 'Material', 'Added', 'Deducted', 'Current', 'Status'],
+          reportVisualRef.current,
+        );
+      }
+      toast.success('PDF with Dashboard & Graphs downloaded');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const reportTabs: TabItem[] = [
+    { id: 'overview', label: 'Overview & Graphs' },
+    { id: 'inventory', label: 'Inventory Reports', count: inventoryReportRows.length },
+    { id: 'customers', label: 'Customer Reports', count: filteredCustomerOrders.length },
   ];
 
   return (
-    <div className="space-y-[24px]">
+    <div className="space-y-[20px]">
       <PageHeader
-        title="Procurement & Spend Analytics"
-        description="Cross-category expenditure analysis, delivery velocity curves, and commodity price volatility matrices."
+        title="Reports & Analytics"
+        description="30, 60, 90 days, and 1-year inventory & customer reports with graphs and PDF/Excel downloads."
         breadcrumbs={[{ label: 'Dashboard', href: '/dashboard' }, { label: 'Analytics' }]}
         actions={
-          <>
-            <div className="relative flex items-center bg-subtle border border-border-default rounded-[8px] p-[2px] shadow-xs text-[13px]">
-              {(['7d', '30d', '90d', '12m', 'YTD'] as const).map((p) => (
+          <div className="flex flex-wrap items-center gap-[8px]">
+            <div className="relative flex items-center bg-subtle border border-border-default rounded-[8px] p-[2px] shadow-xs text-[12px]">
+              {PERIOD_OPTIONS.map((p) => (
                 <button
-                  key={p}
-                  onClick={() => setPeriod(p)}
-                  className={`relative z-10 px-[10px] py-[4px] rounded-[6px] font-medium transition-colors cursor-pointer ${
-                    period === p ? 'text-teal-900 font-semibold' : 'text-text-secondary hover:text-text-primary'
+                  key={p.id}
+                  onClick={() => setPeriod(p.id)}
+                  className={`relative z-10 px-[10px] py-[5px] rounded-[6px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    period === p.id ? 'text-teal-900 font-semibold' : 'text-text-secondary hover:text-text-primary'
                   }`}
                 >
-                  {period === p && (
+                  {period === p.id && (
                     <motion.span
                       layoutId="analyticsPeriodPill"
                       className="absolute inset-0 bg-white rounded-[6px] shadow-xs border border-border-default/60 -z-10"
                       transition={{ duration: durations.fast, ease: ease.out }}
                     />
                   )}
-                  {p}
+                  {p.label}
                 </button>
               ))}
             </div>
 
-            <Button
-              variant="secondary"
-              size="sm"
-              icon={<Download size={14} />}
-              onClick={() => alert('Exporting analytics charts to executive PDF pack...')}
-            >
-              Export Analytics
+            <Button variant="secondary" size="sm" icon={<Download size={14} />} onClick={handleDownloadCSV}>
+              CSV
             </Button>
-          </>
+            <Button variant="secondary" size="sm" icon={<FileSpreadsheet size={14} />} onClick={handleDownloadExcel}>
+              Excel
+            </Button>
+            <Button variant="primary" size="sm" loading={exportingPdf} icon={<FileText size={14} />} onClick={handleDownloadPDF}>
+              PDF
+            </Button>
+          </div>
         }
       />
 
-      {/* FILTER CHIPS */}
-      <div className="flex flex-wrap items-center gap-[8px] pb-[8px]">
-        <span className="text-[12px] font-medium text-text-tertiary flex items-center gap-[4px] mr-[4px]">
-          <Filter size={13} /> Filter View:
-        </span>
-        {['All Categories', 'Metals & Steel', 'Electronics', 'Chemicals', 'Energy', 'Rare Earth'].map((cat) => (
-          <Chip
-            key={cat}
-            active={selectedCommodity === cat || (cat === 'All Categories' && selectedCommodity === 'ALL')}
-            onClick={() => setSelectedCommodity(cat === 'All Categories' ? 'ALL' : cat)}
-          >
-            {cat}
-          </Chip>
-        ))}
-      </div>
+      <Tabs tabs={reportTabs} activeTab={reportTab} onChange={(id) => setReportTab(id as any)} />
 
-      {/* 2x2 CHART GRID */}
-      <StaggerContainer className="grid grid-cols-1 lg:grid-cols-2 gap-[16px]">
-        {/* CHART 1: SPEND BY CATEGORY */}
-        <StaggerItem>
-          <Card>
-            <CardHeader
-              title="Spend by Commodity Category ($M USD)"
-              description="Aggregated 12-month procurement volume"
-            />
-            <CardBody className="h-[280px]">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart layout="vertical" data={categorySpendData} margin={{ top: 10, right: 20, left: 40, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#E7E5E4" />
-                  <XAxis type="number" stroke="#71717A" fontSize={12} tickLine={false} axisLine={false} tickFormatter={(v) => `$${v}M`} />
-                  <YAxis dataKey="category" type="category" stroke="#71717A" fontSize={11} tickLine={false} axisLine={false} width={130} />
-                  <RechartsTooltip
-                    content={({ active, payload }) => {
-                      if (active && payload && payload.length) {
-                        return (
-                          <div className="bg-surface p-[8px] rounded-[6px] border border-border-default shadow-sm text-[12px]">
-                            <span className="font-semibold text-text-primary">{payload[0].payload.category}: </span>
-                            <span className="text-teal-700 font-medium">${payload[0].value}M</span>
-                          </div>
-                        );
-                      }
-                      return null;
-                    }}
-                  />
-                  <Bar dataKey="spend" fill="#0D9488" radius={[0, 4, 4, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </CardBody>
-          </Card>
-        </StaggerItem>
+      {/* Captured Dashboard + Graphs container for PDF export */}
+      <div ref={reportVisualRef} className="space-y-[18px]">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-[16px]">
+          <StatCard
+            label="Inventory Value"
+            countTo={Number((totalInventoryVal / 1000).toFixed(1))}
+            decimals={1}
+            formatter={(v) => `$${v}K`}
+            accentColor="#0D9488"
+            trend={{ value: `${inventory.length} SKUs`, direction: 'neutral', label: periodMeta.label }}
+            icon={<Layers size={18} className="text-teal-600" />}
+          />
+          <StatCard
+            label={`Stock Added (${periodMeta.label})`}
+            countTo={totalAddedPeriod}
+            formatter={(v) => `+${v}`}
+            accentColor="#059669"
+            trend={{ value: 'Inbound', direction: 'up', label: 'units received' }}
+            icon={<TrendingUp size={18} className="text-emerald-600" />}
+          />
+          <StatCard
+            label={`Stock Deducted (${periodMeta.label})`}
+            countTo={totalDeductedPeriod}
+            formatter={(v) => `-${v}`}
+            accentColor="#DC2626"
+            trend={{ value: 'Outbound', direction: 'down', label: 'units shipped/used' }}
+            icon={<ShoppingCart size={18} className="text-rose-600" />}
+          />
+          <StatCard
+            label={`Customer Revenue (${periodMeta.label})`}
+            countTo={Number((totalCustomerRevenue / 1000).toFixed(1))}
+            decimals={1}
+            formatter={(v) => `$${v}K`}
+            accentColor="#DB2777"
+            trend={{ value: `${filteredCustomerOrders.length} orders`, direction: 'up', label: selectedCustomer === 'ALL' ? 'all buyers' : selectedCustomer }}
+            icon={<Users size={18} className="text-pink-600" />}
+          />
+        </div>
 
-        {/* CHART 2: PERFORMANCE DISTRIBUTION */}
-        <StaggerItem>
-          <Card>
-            <CardHeader
-              title="Supplier Performance Distribution"
-              description="Count of vendors across composite performance tiers"
-            />
-            <CardBody className="h-[280px]">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={performanceDistData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E7E5E4" />
-                  <XAxis dataKey="scoreRange" stroke="#71717A" fontSize={12} tickLine={false} axisLine={false} />
-                  <YAxis stroke="#71717A" fontSize={12} tickLine={false} axisLine={false} />
-                  <RechartsTooltip
-                    content={({ active, payload }) => {
-                      if (active && payload && payload.length) {
-                        return (
-                          <div className="bg-surface p-[8px] rounded-[6px] border border-border-default shadow-sm text-[12px]">
-                            <span className="font-semibold text-text-primary">{payload[0].payload.scoreRange}: </span>
-                            <span className="text-text-secondary">{payload[0].value} suppliers</span>
-                          </div>
-                        );
-                      }
-                      return null;
-                    }}
-                  />
-                  <Bar dataKey="count" fill="#059669" radius={[4, 4, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </CardBody>
-          </Card>
-        </StaggerItem>
+        {loading ? (
+          <div className="p-[40px] text-center text-text-secondary bg-white border border-border-default rounded-[12px]">
+            Loading reports...
+          </div>
+        ) : reportTab === 'overview' ? (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-[16px]">
+            <Card>
+              <CardHeader
+                title={`Stock Added vs Deducted by SKU (${periodMeta.label})`}
+                description="Inbound additions compared against outbound deductions"
+              />
+              <CardBody className="h-[290px]">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={inventoryReportRows.slice(0, 8)} margin={{ top: 10, right: 20, left: 0, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E7E5E4" />
+                    <XAxis dataKey="sku" stroke="#71717A" fontSize={11} tickLine={false} axisLine={false} />
+                    <YAxis stroke="#71717A" fontSize={12} tickLine={false} axisLine={false} />
+                    <RechartsTooltip />
+                    <Legend />
+                    <Bar dataKey="added" name="Added (+)" fill="#059669" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="deducted" name="Deducted (-)" fill="#DC2626" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </CardBody>
+            </Card>
 
-        {/* CHART 3: DELIVERY TIME TRENDS */}
-        <StaggerItem>
-          <Card>
-            <CardHeader
-              title="Average Fulfillment Lead Time (Days)"
-              description="Actual dispatch-to-dock cycle vs target threshold"
-            />
-            <CardBody className="h-[280px]">
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={deliveryTrendsData} margin={{ top: 10, right: 20, left: -20, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E7E5E4" />
-                  <XAxis dataKey="month" stroke="#71717A" fontSize={12} tickLine={false} axisLine={false} />
-                  <YAxis stroke="#71717A" fontSize={12} tickLine={false} axisLine={false} />
-                  <RechartsTooltip />
-                  <Line type="monotone" dataKey="actual" stroke="#0D9488" strokeWidth={2} dot={{ r: 3 }} name="Actual Lead Time" />
-                  <Line type="monotone" dataKey="target" stroke="#D97706" strokeDasharray="4 4" strokeWidth={1.5} dot={false} name="Target SLA" />
-                </LineChart>
-              </ResponsiveContainer>
-            </CardBody>
-          </Card>
-        </StaggerItem>
+            <Card>
+              <CardHeader
+                title={`Inventory Value vs PO Spend by Category ($K)`}
+                description={`Window: ${periodMeta.label}`}
+              />
+              <CardBody className="h-[290px]">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={categorySpendData} margin={{ top: 10, right: 20, left: 0, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E7E5E4" />
+                    <XAxis dataKey="category" stroke="#71717A" fontSize={11} tickLine={false} axisLine={false} />
+                    <YAxis stroke="#71717A" fontSize={12} tickLine={false} axisLine={false} tickFormatter={(v) => `$${v}K`} />
+                    <RechartsTooltip />
+                    <Legend />
+                    <Bar dataKey="inventoryK" name="Holding Value ($K)" fill="#0D9488" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="orderSpendK" name="PO Spend ($K)" fill="#4F46E5" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </CardBody>
+            </Card>
 
-        {/* CHART 4: PRICE VOLATILITY SCATTER */}
-        <StaggerItem>
-          <Card>
-            <CardHeader
-              title="Price Volatility vs Annual Spend ($M)"
-              description="Material risk exposure quadrant (Bubble size = Spend)"
-            />
-            <CardBody className="h-[280px]">
-              <ResponsiveContainer width="100%" height="100%">
-                <ScatterChart margin={{ top: 10, right: 20, left: -10, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E7E5E4" />
-                  <XAxis dataKey="volatility" name="Volatility" unit="%" stroke="#71717A" fontSize={12} tickLine={false} axisLine={false} />
-                  <YAxis dataKey="spend" name="Spend" unit="M" stroke="#71717A" fontSize={12} tickLine={false} axisLine={false} />
-                  <ZAxis dataKey="spend" range={[60, 300]} />
-                  <RechartsTooltip
-                    cursor={{ strokeDasharray: '3 3' }}
-                    content={({ active, payload }) => {
-                      if (active && payload && payload.length) {
-                        const data = payload[0].payload;
-                        return (
-                          <div className="bg-surface p-[10px] rounded-[8px] border border-border-default shadow-md text-[12px]">
-                            <p className="font-semibold text-text-primary">{data.name}</p>
-                            <p className="text-text-secondary">Spend: ${data.spend}M</p>
-                            <p className="text-semantic-danger font-medium">Volatility: {data.volatility}%</p>
-                          </div>
-                        );
-                      }
-                      return null;
-                    }}
-                  />
-                  <Scatter data={priceVolatilityData} fill="#0D9488" />
-                </ScatterChart>
-              </ResponsiveContainer>
-            </CardBody>
-          </Card>
-        </StaggerItem>
-      </StaggerContainer>
+            <Card>
+              <CardHeader
+                title="Current Stock vs Reorder Point Across All SKUs"
+                description="Compare on-hand balance against safety thresholds"
+              />
+              <CardBody className="h-[270px]">
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart data={inventoryReportRows.slice(0, 12)} margin={{ top: 10, right: 20, left: 0, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E7E5E4" />
+                    <XAxis dataKey="name" stroke="#71717A" fontSize={11} tickLine={false} axisLine={false} />
+                    <YAxis stroke="#71717A" fontSize={12} tickLine={false} axisLine={false} />
+                    <RechartsTooltip />
+                    <Legend />
+                    <Line type="monotone" dataKey="current_stock" stroke="#0D9488" strokeWidth={2.5} dot={{ r: 4 }} name="Current Stock" />
+                    <Line type="monotone" dataKey="reorder_level" stroke="#DC2626" strokeDasharray="4 4" strokeWidth={2} dot={{ r: 3 }} name="Reorder Point" />
+                  </LineChart>
+                </ResponsiveContainer>
+              </CardBody>
+            </Card>
 
-      {/* AI INSIGHTS SUMMARY BANNER */}
-      <Card className="border-blue-200 bg-accent-subtle/30">
-        <CardHeader
-          title={
-            <div className="flex items-center gap-[8px] text-accent-primary">
-              <Sparkles size={18} />
-              <span>SmartProcure AI Executive Insights</span>
+            <Card>
+              <CardHeader
+                title={`Dashboard: Purchase Order & Delivery Status (${periodMeta.label})`}
+                description="Live breakdown of PO statuses and customer delivery stages"
+              />
+              <CardBody className="h-[270px] grid grid-cols-1 sm:grid-cols-2 gap-[12px]">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie data={poStatusChartData} cx="50%" cy="50%" innerRadius={42} outerRadius={68} paddingAngle={3} dataKey="value">
+                      {poStatusChartData.map((entry, idx) => (
+                        <Cell key={idx} fill={entry.color} />
+                      ))}
+                    </Pie>
+                    <RechartsTooltip />
+                    <Legend />
+                  </PieChart>
+                </ResponsiveContainer>
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={deliveryStatusChartData} margin={{ top: 10, right: 10, left: -15, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E7E5E4" />
+                    <XAxis dataKey="status" stroke="#71717A" fontSize={10} tickLine={false} axisLine={false} />
+                    <YAxis stroke="#71717A" fontSize={11} tickLine={false} axisLine={false} allowDecimals={false} />
+                    <RechartsTooltip />
+                    <Bar dataKey="count" name="Deliveries" fill="#0891B2" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </CardBody>
+            </Card>
+          </div>
+        ) : reportTab === 'inventory' ? (
+          <div className="space-y-[16px]">
+            <Card>
+              <CardHeader
+                title={`Stock Added vs Deducted Graph (${periodMeta.label})`}
+                description="Visual inventory movement flow across warehouse SKUs"
+              />
+              <CardBody className="h-[260px]">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={inventoryReportRows.slice(0, 10)} margin={{ top: 10, right: 20, left: 0, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E7E5E4" />
+                    <XAxis dataKey="name" stroke="#71717A" fontSize={11} tickLine={false} axisLine={false} />
+                    <YAxis stroke="#71717A" fontSize={12} tickLine={false} axisLine={false} />
+                    <RechartsTooltip />
+                    <Legend />
+                    <Bar dataKey="added" name="Added (+)" fill="#059669" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="deducted" name="Deducted (-)" fill="#DC2626" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </CardBody>
+            </Card>
+
+            <Card>
+              <CardHeader
+                title={`Inventory Stock & Movement Report (${periodMeta.label})`}
+                description="Complete breakdown of added, deducted, and current warehouse balances"
+              />
+              <div className="p-[16px] overflow-x-auto">
+                <table className="w-full text-left text-[13px]">
+                  <thead className="bg-subtle border-b border-border-default text-text-secondary text-[12px]">
+                    <tr>
+                      <th className="p-[10px]">SKU / Material</th>
+                      <th className="p-[10px]">Bay</th>
+                      <th className="p-[10px] text-right">Added (+)</th>
+                      <th className="p-[10px] text-right">Deducted (-)</th>
+                      <th className="p-[10px] text-right">Current Stock</th>
+                      <th className="p-[10px] text-right">Value</th>
+                      <th className="p-[10px] text-center">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border-default">
+                    {inventoryReportRows.map((r) => (
+                      <tr key={r.sku} className="hover:bg-subtle/50">
+                        <td className="p-[10px]">
+                          <div className="font-mono text-accent-primary text-[12px]">{r.sku}</div>
+                          <div className="font-medium text-text-primary">{r.name}</div>
+                        </td>
+                        <td className="p-[10px] text-text-secondary text-[12px]">{r.location}</td>
+                        <td className="p-[10px] text-right tabular-nums font-semibold text-semantic-success">+{r.added}</td>
+                        <td className="p-[10px] text-right tabular-nums font-semibold text-semantic-danger">-{r.deducted}</td>
+                        <td className="p-[10px] text-right tabular-nums font-medium">{r.current_stock} {r.unit}</td>
+                        <td className="p-[10px] text-right tabular-nums">${r.total_value.toLocaleString()}</td>
+                        <td className="p-[10px] text-center">
+                          <Badge variant={r.status === 'Healthy' ? 'success' : r.status === 'Critical' ? 'danger' : 'warning'} size="sm">
+                            {r.status}
+                          </Badge>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+          </div>
+        ) : (
+          <div className="space-y-[16px]">
+            <div className="bg-white p-[16px] rounded-[10px] border border-border-default flex flex-col sm:flex-row sm:items-end justify-between gap-[14px]">
+              <div className="w-full sm:w-[320px]">
+                <Select
+                  label="Filter Report by Customer"
+                  value={selectedCustomer}
+                  onChange={(e) => setSelectedCustomer(e.target.value)}
+                  options={customerNames}
+                />
+              </div>
+              <div className="text-[13px] text-text-secondary">
+                Showing <strong>{filteredCustomerOrders.length}</strong> orders totaling{' '}
+                <strong className="text-text-primary">${totalCustomerRevenue.toLocaleString()}</strong> ({periodMeta.label})
+              </div>
             </div>
-          }
-          description="Autonomous analysis based on 24-month ERP transactional logs & LME market feeds"
-        />
-        <CardBody className="space-y-[12px] text-[13px] text-text-secondary leading-[22px]">
-          <div className="flex items-start gap-[10px]">
-            <span className="w-[6px] h-[6px] rounded-full bg-accent-primary mt-[8px] shrink-0" />
-            <p>
-              <strong className="text-text-primary">Steel Consolidation Opportunity:</strong> Purchasing is distributed across 7 primary mills with a 6.4% price variance. Standardizing hot-rolled specifications onto Tata Steel and Nucor Corporation could unlock $1.8M in annual volume rebates.
-            </p>
+
+            <Card>
+              <CardHeader
+                title={selectedCustomer === 'ALL' ? `Revenue by Customer ($ • ${periodMeta.label})` : `${selectedCustomer} — Orders by Material ($ • ${periodMeta.label})`}
+                description={`Sales breakdown for ${periodMeta.label}`}
+              />
+              <CardBody className="h-[260px]">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={customerChartData} margin={{ top: 10, right: 20, left: 0, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E7E5E4" />
+                    <XAxis dataKey="name" stroke="#71717A" fontSize={12} tickLine={false} axisLine={false} />
+                    <YAxis stroke="#71717A" fontSize={12} tickLine={false} axisLine={false} tickFormatter={(v) => `$${v}`} />
+                    <RechartsTooltip />
+                    <Bar dataKey="revenue" name="Order Value ($)" fill="#DB2777" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </CardBody>
+            </Card>
+
+            <Card>
+              <CardHeader title="Customer Sales Order Details" description="Included in CSV, Excel, and PDF downloads" />
+              <div className="p-[16px] overflow-x-auto">
+                <table className="w-full text-left text-[13px]">
+                  <thead className="bg-subtle border-b border-border-default text-text-secondary text-[12px]">
+                    <tr>
+                      <th className="p-[10px]">Sales Order</th>
+                      <th className="p-[10px]">Customer</th>
+                      <th className="p-[10px]">Item</th>
+                      <th className="p-[10px] text-right">Qty</th>
+                      <th className="p-[10px] text-right">Total</th>
+                      <th className="p-[10px] text-center">Status</th>
+                      <th className="p-[10px] text-right">Date</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border-default">
+                    {filteredCustomerOrders.map((o) => (
+                      <tr key={o.id} className="hover:bg-subtle/50">
+                        <td className="p-[10px] font-mono text-accent-primary font-medium">{o.so_number}</td>
+                        <td className="p-[10px] font-medium text-text-primary">{o.customer_name}</td>
+                        <td className="p-[10px] text-text-secondary">{o.item_name} ({o.sku})</td>
+                        <td className="p-[10px] text-right tabular-nums">{o.quantity} {o.unit}</td>
+                        <td className="p-[10px] text-right tabular-nums font-semibold">${o.total_amount.toLocaleString()}</td>
+                        <td className="p-[10px] text-center">
+                          <Badge variant={o.status === 'dispatched' ? 'success' : o.status === 'approved' ? 'info' : 'warning'} size="sm">
+                            {o.status}
+                          </Badge>
+                        </td>
+                        <td className="p-[10px] text-right text-text-tertiary tabular-nums">{o.order_date || '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
           </div>
-          <div className="flex items-start gap-[10px]">
-            <span className="w-[6px] h-[6px] rounded-full bg-accent-primary mt-[8px] shrink-0" />
-            <p>
-              <strong className="text-text-primary">Lithium Volatility Hedging:</strong> Battery grade lithium hydroxide exhibited 28.4% annualized volatility over the past two quarters. We recommend shifting 35% of volume to 12-month fixed collar index agreements to defend unit margins.
-            </p>
-          </div>
-          <div className="flex items-start gap-[10px]">
-            <span className="w-[6px] h-[6px] rounded-full bg-accent-primary mt-[8px] shrink-0" />
-            <p>
-              <strong className="text-text-primary">Lead-Time Compression:</strong> Average supplier cycle time decreased from 23 days in Q4 to 17 days in May, reflecting improved freight route resilience following the European port restructuring.
-            </p>
-          </div>
-        </CardBody>
-      </Card>
+        )}
+      </div>
     </div>
   );
 };

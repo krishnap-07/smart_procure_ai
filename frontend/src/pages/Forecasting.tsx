@@ -1,11 +1,11 @@
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import { PageHeader } from '../design-system/components/PageHeader';
 import { Card, CardHeader, CardBody } from '../design-system/components/Card';
 import { Button } from '../design-system/components/Button';
 import { Badge } from '../design-system/components/Badge';
 import { Select } from '../design-system/components/Select';
 import { Table, Column } from '../design-system/components/Table';
-import { commoditiesList, generateCommodityHistory } from '../data/mockData';
+import { RefreshCw, Download } from 'lucide-react';
 import {
   XAxis,
   YAxis,
@@ -14,253 +14,235 @@ import {
   ResponsiveContainer,
   Area,
   ComposedChart,
-  ReferenceLine,
   Line,
 } from 'recharts';
+import { analyticsApi } from '../services/api';
+import { downloadCSV } from '../utils/exportData';
+import toast from 'react-hot-toast';
 
 interface ForecastRow {
-  id: string;
+  sku: string;
   name: string;
   category: string;
   unit: string;
-  currentPrice: number;
-  predictedPrice: number;
-  changePct: number;
+  current_price: number;
+  predicted_price: number;
+  change_pct: number;
   action: 'Buy Now' | 'Wait' | 'Monitor';
 }
 
 export const Forecasting: React.FC = () => {
-  const [selectedCommodityId, setSelectedCommodityId] = useState<string>('steel');
-  const [horizon, setHorizon] = useState<'30d' | '60d' | '90d'>('90d');
+  const [selectedSku, setSelectedSku] = useState<string>('STL-HR-001');
+  const [horizon, setHorizon] = useState<30 | 60 | 90>(90);
+  const [summaryRows, setSummaryRows] = useState<ForecastRow[]>([]);
+  const [forecastData, setForecastData] = useState<{
+    sku: string;
+    name: string;
+    unit: string;
+    current_price: number;
+    predicted_price: number;
+    change_pct: number;
+    recommendation: 'Buy Now' | 'Wait' | 'Monitor';
+    series: { date: string; price: number | null; forecast: number | null; lowerBound: number | null; upperBound: number | null }[];
+  } | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
 
-  const selectedCommodity = commoditiesList.find((c) => c.id === selectedCommodityId) || commoditiesList[0];
-  const chartHistory = useMemo(() => generateCommodityHistory(selectedCommodityId), [selectedCommodityId]);
+  const loadSummary = useCallback(async () => {
+    try {
+      const rows = await analyticsApi.forecastSummary();
+      setSummaryRows(rows);
+      if (rows.length && !rows.some((r) => r.sku === selectedSku)) {
+        setSelectedSku(rows[0].sku);
+      }
+    } catch {
+      toast.error('Failed to load forecast list');
+    }
+  }, [selectedSku]);
 
-  // Trim according to horizon
-  const visibleData = useMemo(() => {
-    return chartHistory.slice(-27);
-  }, [chartHistory]);
+  const loadForecastChart = useCallback(async (sku: string, periods: number) => {
+    setRefreshing(true);
+    try {
+      const res = await analyticsApi.forecastPrice(sku, periods);
+      setForecastData(res);
+    } catch {
+      toast.error('Failed to generate price forecast');
+    } finally {
+      setRefreshing(false);
+      setLoading(false);
+    }
+  }, []);
 
-  const latestPoint = chartHistory[chartHistory.length - 4]; // last historical
-  const forecastPoint = chartHistory[chartHistory.length - 1]; // 90d forecast
-  const pctChange = (((forecastPoint.forecast || forecastPoint.price) - latestPoint.price) / latestPoint.price) * 100;
-  const isRising = pctChange > 0;
+  useEffect(() => {
+    loadSummary();
+  }, [loadSummary]);
 
-  const recommendation = isRising ? 'Buy Now' : 'Wait & Spot Buy';
-
-  const forecastTableData: ForecastRow[] = commoditiesList.slice(0, 10).map((c) => {
-    const hist = generateCommodityHistory(c.id);
-    const curr = hist[hist.length - 4].price;
-    const fore = hist[hist.length - 1].forecast || curr;
-    const diff = ((fore - curr) / curr) * 100;
-    return {
-      id: c.id,
-      name: c.name,
-      category: c.category,
-      unit: c.unit,
-      currentPrice: curr,
-      predictedPrice: fore,
-      changePct: diff,
-      action: diff > 2.5 ? 'Buy Now' : diff < -2.5 ? 'Wait' : 'Monitor',
-    };
-  });
+  useEffect(() => {
+    loadForecastChart(selectedSku, horizon);
+  }, [selectedSku, horizon, loadForecastChart]);
 
   const columns: Column<ForecastRow>[] = [
     {
       key: 'name',
-      header: 'Commodity Asset',
-      render: (r: ForecastRow) => (
+      header: 'Material / SKU',
+      render: (r) => (
         <div>
           <span
-            className="font-medium text-text-primary hover:text-accent-primary cursor-pointer block truncate"
-            onClick={() => setSelectedCommodityId(r.id)}
+            className="font-medium text-text-primary hover:text-accent-primary cursor-pointer block"
+            onClick={() => setSelectedSku(r.sku)}
           >
             {r.name}
           </span>
-          <span className="text-[12px] text-text-tertiary">{r.category}</span>
+          <span className="text-[11px] font-mono text-text-tertiary">{r.sku} • {r.category}</span>
         </div>
       ),
     },
     {
-      key: 'currentPrice',
-      header: 'Spot Price',
+      key: 'current_price',
+      header: 'Current Price',
       align: 'right',
-      render: (r: ForecastRow) => <span className="tabular-nums font-medium">${r.currentPrice.toLocaleString()}</span>,
+      render: (r) => <span className="tabular-nums font-medium">${r.current_price.toLocaleString()} / {r.unit}</span>,
     },
     {
-      key: 'predictedPrice',
+      key: 'predicted_price',
       header: '90D Forecast',
       align: 'right',
-      render: (r: ForecastRow) => <span className="tabular-nums font-semibold text-accent-primary">${r.predictedPrice.toLocaleString()}</span>,
+      render: (r) => <span className="tabular-nums font-semibold text-accent-primary">${r.predicted_price.toLocaleString()}</span>,
     },
     {
-      key: 'changePct',
-      header: 'Projected Delta',
+      key: 'change_pct',
+      header: 'Change',
       align: 'right',
-      render: (r: ForecastRow) => (
-        <span className={`tabular-nums font-medium ${r.changePct > 0 ? 'text-semantic-danger' : 'text-semantic-success'}`}>
-          {r.changePct > 0 ? `+${r.changePct.toFixed(1)}%` : `${r.changePct.toFixed(1)}%`}
+      render: (r) => (
+        <span className={`tabular-nums font-medium ${r.change_pct >= 0 ? 'text-semantic-danger' : 'text-semantic-success'}`}>
+          {r.change_pct >= 0 ? '+' : ''}{r.change_pct}%
         </span>
       ),
     },
     {
       key: 'action',
-      header: 'AI Recommendation',
+      header: 'Advice',
       align: 'center',
-      render: (r: ForecastRow) => {
-        const variants: Record<string, 'danger' | 'success' | 'neutral'> = {
-          'Buy Now': 'danger',
-          Wait: 'success',
-          Monitor: 'neutral',
-        };
-        return <Badge variant={variants[r.action]} size="sm">{r.action}</Badge>;
-      },
+      render: (r) => (
+        <Badge variant={r.action === 'Buy Now' ? 'warning' : r.action === 'Wait' ? 'success' : 'neutral'} size="sm">
+          {r.action}
+        </Badge>
+      ),
     },
   ];
 
   return (
-    <div className="space-y-[24px]">
+    <div className="space-y-[20px]">
       <PageHeader
-        title="Commodity Price Forecasting"
-        description="Predictive multi-horizon time-series modeling trained on 5 years of global market indices and macro commodity feeds."
+        title="Material Price Forecasting"
+        description="Fast Ridge Seasonal ML time-series price projections anchored to your warehouse unit costs."
         breadcrumbs={[{ label: 'Dashboard', href: '/dashboard' }, { label: 'Forecasting' }]}
         actions={
-          <div className="flex items-center gap-[10px]">
-            <div className="flex items-center bg-white border border-border-default rounded-[8px] p-[2px] shadow-xs text-[13px]">
-              {(['30d', '60d', '90d'] as const).map((h) => (
-                <button
-                  key={h}
-                  onClick={() => setHorizon(h)}
-                  className={`px-[12px] py-[4px] rounded-[6px] font-medium transition-colors ${horizon === h ? 'bg-accent-subtle text-accent-primary font-semibold' : 'text-text-secondary hover:text-text-primary'}`}
-                >
-                  {h} Horizon
-                </button>
-              ))}
-            </div>
-            <Button variant="secondary" size="sm" onClick={() => alert('Retraining Prophet model against latest spot prices...')}>
-              Retrain Model
+          <div className="flex flex-wrap items-center gap-[8px]">
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={<Download size={14} />}
+              onClick={() => {
+                downloadCSV('smartprocure_price_forecasts.csv', summaryRows);
+                toast.success('Forecast CSV downloaded');
+              }}
+            >
+              Export CSV
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              icon={<RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />}
+              onClick={() => loadForecastChart(selectedSku, horizon)}
+            >
+              Refresh Forecast
             </Button>
           </div>
         }
       />
 
-      {/* TOP CONTROLS & SIDE PANEL GRID */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-[16px]">
-        {/* MAIN FORECAST CHART (8 cols) */}
-        <Card className="lg:col-span-8">
-          <CardHeader
-            title={
-              <div className="flex flex-wrap items-center justify-between gap-[12px]">
-                <div className="flex items-center gap-[10px]">
-                  <span>{selectedCommodity.name}</span>
-                  <Badge variant="neutral" size="sm">{selectedCommodity.unit}</Badge>
-                </div>
-                <div className="w-[200px]">
-                  <Select
-                    value={selectedCommodityId}
-                    onChange={(e) => setSelectedCommodityId(e.target.value)}
-                    options={commoditiesList.map((c) => ({ label: c.name, value: c.id }))}
-                  />
-                </div>
-              </div>
-            }
-            description="Solid line: Actual LME benchmark price • Dashed line: Machine learning forward projection with 95% confidence intervals"
-          />
-          <CardBody className="h-[320px]">
-            <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={visibleData} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E7E5E4" />
-                <XAxis dataKey="date" stroke="#78716C" fontSize={11} tickLine={false} axisLine={false} />
-                <YAxis stroke="#78716C" fontSize={11} tickLine={false} axisLine={false} tickFormatter={(v) => `$${v}`} domain={['auto', 'auto']} />
-                <RechartsTooltip
-                  content={({ active, payload }) => {
-                    if (active && payload && payload.length) {
-                      const d = payload[0].payload;
-                      return (
-                        <div className="bg-white p-[10px] rounded-[8px] border border-border-default shadow-md text-[12px] space-y-[2px]">
-                          <p className="font-semibold text-text-primary">{d.date}</p>
-                          {d.forecast ? (
-                            <>
-                              <p className="text-accent-primary font-semibold">Forecast: ${d.forecast}</p>
-                              <p className="text-text-tertiary text-[11px]">Range: ${d.lowerBound} - ${d.upperBound}</p>
-                            </>
-                          ) : (
-                            <p className="text-text-secondary font-medium">Historical: ${d.price}</p>
-                          )}
-                        </div>
-                      );
-                    }
-                    return null;
-                  }}
-                />
-                <ReferenceLine x="2026-08" stroke="#1E40AF" strokeDasharray="3 3" label={{ value: 'Today', fill: '#1E40AF', fontSize: 11, position: 'top' }} />
-                <Line type="monotone" dataKey="price" stroke="#1C1917" strokeWidth={2} dot={false} name="Historical Price" />
-                <Line type="monotone" dataKey="forecast" stroke="#1E40AF" strokeWidth={2} strokeDasharray="5 5" dot={{ r: 4 }} name="Forecast Projection" />
-                <Area type="monotone" dataKey="upperBound" stroke="none" fill="#1E40AF" fillOpacity={0.08} />
-              </ComposedChart>
-            </ResponsiveContainer>
-          </CardBody>
-        </Card>
+      {/* CONTROLS */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-[14px] bg-white p-[16px] rounded-[10px] border border-border-default items-end">
+        <Select
+          label="Select Material"
+          value={selectedSku}
+          onChange={(e) => setSelectedSku(e.target.value)}
+          options={summaryRows.map((r) => ({ label: `${r.name} (${r.sku})`, value: r.sku }))}
+        />
 
-        {/* SIDE PANEL: MODEL & ACTION CARD (4 cols) */}
-        <div className="lg:col-span-4 space-y-[16px]">
-          <Card>
-            <CardHeader title="Tactical Procurement Advice" />
-            <CardBody className="space-y-[16px]">
-              <div className="p-[14px] bg-subtle rounded-[10px] border border-border-default space-y-[10px]">
-                <div className="flex items-center justify-between text-[12px]">
-                  <span className="text-text-tertiary">Forward Strategy</span>
-                  <Badge variant={recommendation === 'Buy Now' ? 'danger' : 'success'} size="md">
-                    {recommendation}
-                  </Badge>
-                </div>
-                <div className="text-[24px] font-semibold text-text-primary tabular-nums">
-                  ${forecastPoint.forecast?.toLocaleString()}{' '}
-                  <span className={`text-[14px] font-medium ${isRising ? 'text-semantic-danger' : 'text-semantic-success'}`}>
-                    ({pctChange > 0 ? `+${pctChange.toFixed(1)}%` : `${pctChange.toFixed(1)}%`})
-                  </span>
-                </div>
-                <p className="text-[12px] text-text-secondary leading-[18px]">
-                  {isRising
-                    ? 'Model anticipates price inflation over the next 90 days. Locking in volume via 6-month framework contracts now will mitigate estimated $140k cost overruns.'
-                    : 'Model projects downward spot easing. Delay non-critical spot purchases and negotiate index-linked floating prices with suppliers.'}
-                </p>
-              </div>
-
-              <div className="space-y-[10px] text-[13px] pt-[4px]">
-                <div className="flex justify-between py-[4px] border-b border-border-default">
-                  <span className="text-text-tertiary">Forecast Horizon</span>
-                  <span className="font-medium text-text-primary">{horizon} Forward</span>
-                </div>
-                <div className="flex justify-between py-[4px] border-b border-border-default">
-                  <span className="text-text-tertiary">Confidence Interval</span>
-                  <span className="font-medium text-text-primary">95% Bayesian Band</span>
-                </div>
-                <div className="flex justify-between py-[4px] border-b border-border-default">
-                  <span className="text-text-tertiary">Model Architecture</span>
-                  <span className="font-medium text-text-primary">Facebook Prophet + XGBoost</span>
-                </div>
-                <div className="flex justify-between py-[4px]">
-                  <span className="text-text-tertiary">Mean Abs. Error (MAPE)</span>
-                  <span className="font-semibold text-semantic-success">4.2%</span>
-                </div>
-              </div>
-            </CardBody>
-          </Card>
+        <div>
+          <label className="text-[12px] font-medium text-text-secondary block mb-[6px]">Forecast Window</label>
+          <div className="flex gap-[6px]">
+            {([30, 60, 90] as const).map((days) => (
+              <Button
+                key={days}
+                type="button"
+                variant={horizon === days ? 'primary' : 'secondary'}
+                size="sm"
+                onClick={() => setHorizon(days)}
+              >
+                {days} Days
+              </Button>
+            ))}
+          </div>
         </div>
+
+        {forecastData && (
+          <div className="p-[10px] px-[14px] rounded-[8px] bg-subtle border border-border-default flex items-center justify-between">
+            <div>
+              <div className="text-[11px] text-text-tertiary">{horizon}-Day Target ({forecastData.name})</div>
+              <div className="text-[16px] font-semibold text-text-primary tabular-nums">
+                ${forecastData.predicted_price.toLocaleString()} / {forecastData.unit}
+              </div>
+            </div>
+            <Badge
+              variant={forecastData.recommendation === 'Buy Now' ? 'warning' : forecastData.recommendation === 'Wait' ? 'success' : 'neutral'}
+              size="md"
+            >
+              {forecastData.recommendation} ({forecastData.change_pct >= 0 ? '+' : ''}{forecastData.change_pct}%)
+            </Badge>
+          </div>
+        )}
       </div>
 
-      {/* FORECAST OPPORTUNITY TABLE */}
+      {/* FORECAST CHART */}
       <Card>
         <CardHeader
-          title="Commodity Portfolio Forecast & Arbitrage Table"
-          description="Consolidated 90-day price trajectories across 10 strategic raw materials"
+          title={forecastData ? `${forecastData.name} (${forecastData.sku}) — Historical & ${horizon}-Day Forecast` : 'Price Forecast'}
+          description="Solid line = historical price • Dashed line = predicted price • Shaded band = confidence range"
         />
-        <div className="p-[20px]">
+        <CardBody className="h-[340px]">
+          {loading || !forecastData ? (
+            <div className="h-full flex items-center justify-center text-text-secondary text-[13px]">
+              Generating forecast...
+            </div>
+          ) : (
+            <ResponsiveContainer width="100%" height="100%">
+              <ComposedChart data={forecastData.series} margin={{ top: 10, right: 20, left: 0, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E7E5E4" />
+                <XAxis dataKey="date" stroke="#71717A" fontSize={11} tickLine={false} axisLine={false} />
+                <YAxis stroke="#71717A" fontSize={12} tickLine={false} axisLine={false} domain={['auto', 'auto']} tickFormatter={(v) => `$${v}`} />
+                <RechartsTooltip />
+                <Area type="monotone" dataKey="upperBound" stroke="none" fill="#7C3AED" fillOpacity={0.12} name="Upper Bound" />
+                <Area type="monotone" dataKey="lowerBound" stroke="none" fill="#FFFFFF" fillOpacity={1} name="Lower Bound" />
+                <Line type="monotone" dataKey="price" stroke="#4F46E5" strokeWidth={2.5} dot={false} name="Historical Price ($)" connectNulls />
+                <Line type="monotone" dataKey="forecast" stroke="#7C3AED" strokeWidth={2.5} strokeDasharray="5 5" dot={{ r: 3 }} name="Predicted Price ($)" connectNulls />
+              </ComposedChart>
+            </ResponsiveContainer>
+          )}
+        </CardBody>
+      </Card>
+
+      {/* SUMMARY TABLE */}
+      <Card>
+        <CardHeader title="All Materials Forecast Summary" description="Click any material row to inspect its forecast chart" />
+        <div className="p-[16px]">
           <Table
             columns={columns}
-            data={forecastTableData}
-            keyExtractor={(r) => r.id}
+            data={summaryRows}
+            keyExtractor={(r) => r.sku}
+            onRowClick={(r) => setSelectedSku(r.sku)}
           />
         </div>
       </Card>

@@ -8,6 +8,8 @@ import { Table, Column } from '../design-system/components/Table';
 import { Drawer } from '../design-system/components/Drawer';
 import { mockSuppliers, Supplier } from '../data/mockData';
 import { AlertTriangle, ShieldCheck, ShieldAlert, Download, Sparkles } from 'lucide-react';
+import { downloadReportPDF } from '../utils/exportData';
+import toast from 'react-hot-toast';
 import {
   ScatterChart,
   Scatter,
@@ -142,7 +144,26 @@ export const RiskAssessment: React.FC = () => {
             variant="secondary"
             size="sm"
             icon={<Download size={14} />}
-            onClick={() => alert('Exporting full vendor risk audit to PDF...')}
+            onClick={() => {
+              downloadReportPDF(
+                'smartprocure_risk_audit.pdf',
+                'SmartProcure Vendor Risk Audit',
+                [
+                  `Total Evaluated Suppliers: ${mockSuppliers.length}`,
+                  `High Risk Vendors: ${mockSuppliers.filter((s) => s.riskLevel === 'High').length}`,
+                ],
+                'Supplier Risk Matrix',
+                mockSuppliers.slice(0, 25).map((s) => [
+                  s.name,
+                  s.country,
+                  s.commodity,
+                  `${s.riskScore.toFixed(1)}`,
+                  s.riskLevel,
+                ]),
+                ['Supplier', 'Country', 'Commodity', 'Score', 'Level'],
+              );
+              toast.success('Risk Audit PDF downloaded');
+            }}
           >
             Export Risk Audit
           </Button>

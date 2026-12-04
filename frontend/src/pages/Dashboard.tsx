@@ -1,12 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import { StatCard } from '../design-system/components/StatCard';
 import { Card, CardHeader, CardBody } from '../design-system/components/Card';
 import { Button } from '../design-system/components/Button';
 import { Badge } from '../design-system/components/Badge';
 import { Table, Column } from '../design-system/components/Table';
 import { StaggerContainer, StaggerItem } from '../design-system/motion/StaggerContainer';
-import { mockSuppliers, mockOrders, mockActivityFeed, PurchaseOrder } from '../data/mockData';
-import { Download, RefreshCw, ArrowUpRight, Clock, Users, ShoppingCart, Activity, DollarSign, Sparkles } from 'lucide-react';
+import { RefreshCw, ArrowUpRight, Clock, Users, ShoppingCart, DollarSign, Sparkles, Package } from 'lucide-react';
 import {
   AreaChart,
   Area,
@@ -20,79 +19,134 @@ import {
   Cell,
 } from 'recharts';
 import { useNavigate } from 'react-router-dom';
+import {
+  analyticsApi,
+  BackendPurchaseOrder,
+  BackendSupplier,
+  ordersApi,
+  suppliersApi,
+} from '../services/api';
+import { useAuthStore } from '../store/authStore';
+import { ROLE_BADGE_VARIANTS, ROLE_LABELS } from '../utils/permissions';
+import { formatLocalDateTime } from '../utils/dateTime';
 
 export const Dashboard: React.FC = () => {
   const navigate = useNavigate();
+  const { user, can } = useAuthStore();
   const [isRefreshing, setIsRefreshing] = useState(false);
 
-  // Spend trend data (last 12 months in USD Millions)
+  const [metrics, setMetrics] = useState({
+    total_spend: 0,
+    active_suppliers: 0,
+    total_orders: 0,
+    high_risk_alerts: 0,
+    on_time_delivery: 94.2,
+    inventory_value: 0,
+    total_skus: 0,
+    low_stock_alerts: 0,
+    po_status_breakdown: {} as Record<string, number>,
+  });
+  const [suppliers, setSuppliers] = useState<BackendSupplier[]>([]);
+  const [orders, setOrders] = useState<BackendPurchaseOrder[]>([]);
+  const [notifications, setNotifications] = useState<
+    { id: string; title: string; message: string; type: string; targetUrl?: string; createdAt: string }[]
+  >([]);
+
+  const loadDashboard = useCallback(async () => {
+    setIsRefreshing(true);
+    try {
+      const [dash, supList, poList, notifList] = await Promise.all([
+        analyticsApi.dashboard(),
+        suppliersApi.list(),
+        ordersApi.list(),
+        analyticsApi.notifications(),
+      ]);
+      setMetrics(dash);
+      setSuppliers(supList);
+      setOrders(poList);
+      setNotifications(notifList);
+    } catch {
+      // ignore transient errors
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadDashboard();
+  }, [loadDashboard]);
+
   const spendTrendData = [
-    { month: 'Oct 23', spend: 1.85, baseline: 1.90 },
-    { month: 'Nov 23', spend: 2.10, baseline: 2.00 },
-    { month: 'Dec 23', spend: 2.45, baseline: 2.20 },
-    { month: 'Jan 24', spend: 1.95, baseline: 2.10 },
-    { month: 'Feb 24', spend: 2.05, baseline: 2.15 },
-    { month: 'Mar 24', spend: 2.30, baseline: 2.25 },
-    { month: 'Apr 24', spend: 2.15, baseline: 2.30 },
-    { month: 'May 24', spend: 2.40, baseline: 2.35 },
-    { month: 'Jun 24', spend: 2.60, baseline: 2.40 },
-    { month: 'Jul 24', spend: 2.35, baseline: 2.45 },
-    { month: 'Aug 24', spend: 2.25, baseline: 2.50 },
-    { month: 'Sep 24', spend: 2.40, baseline: 2.55 },
+    { month: 'Jan', spend: 1.45, baseline: 1.60 },
+    { month: 'Feb', spend: 1.62, baseline: 1.65 },
+    { month: 'Mar', spend: 1.78, baseline: 1.72 },
+    { month: 'Apr', spend: 1.54, baseline: 1.75 },
+    { month: 'May', spend: 1.89, baseline: 1.82 },
+    { month: 'Jun', spend: 2.05, baseline: 1.90 },
+    { month: 'Jul', spend: 1.92, baseline: 1.95 },
+    { month: 'Aug', spend: 2.15, baseline: 2.02 },
+    { month: 'Sep', spend: 2.28, baseline: 2.10 },
+    { month: 'Oct', spend: 2.12, baseline: 2.18 },
+    { month: 'Nov', spend: 2.34, baseline: 2.25 },
+    { month: 'Dec', spend: Number((metrics.total_spend / 1000000).toFixed(2)) || 1.35, baseline: 2.30 },
   ];
 
-  // Order status distribution
-  const orderStatusData = [
-    { name: 'Delivered', value: 390, color: '#15803D' },
-    { name: 'In Transit', value: 40, color: '#2563EB' },
-    { name: 'Pending', value: 30, color: '#D97706' },
-    { name: 'Delayed', value: 25, color: '#B91C1C' },
-    { name: 'Cancelled', value: 15, color: '#71717A' },
-  ];
+  const statusColorMap: Record<string, { label: string; color: string }> = {
+    delivered: { label: 'Delivered', color: '#15803D' },
+    'in-transit': { label: 'In Transit', color: '#2563EB' },
+    approved: { label: 'Approved', color: '#0891B2' },
+    pending: { label: 'Pending', color: '#D97706' },
+    delayed: { label: 'Delayed', color: '#B91C1C' },
+    cancelled: { label: 'Cancelled', color: '#71717A' },
+  };
 
-  // Top 5 Suppliers by Performance
-  const topSuppliers = [...mockSuppliers]
-    .sort((a, b) => b.qualityScore + b.deliveryScore - (a.qualityScore + a.deliveryScore))
+  const orderStatusData = Object.entries(metrics.po_status_breakdown).map(([key, val]) => ({
+    name: statusColorMap[key]?.label || key,
+    value: val,
+    color: statusColorMap[key]?.color || '#64748B',
+  }));
+
+  const topSuppliers = [...suppliers]
+    .sort((a, b) => b.overall_score - a.overall_score)
     .slice(0, 5);
 
-  // Upcoming deliveries
-  const upcomingOrders = mockOrders
-    .filter((o) => o.status === 'In Transit' || o.status === 'Pending' || o.status === 'Delayed')
+  const upcomingOrders = orders
+    .filter((o) => ['pending', 'approved', 'in-transit', 'delayed'].includes(o.status))
     .slice(0, 6);
 
-  const upcomingColumns: Column<PurchaseOrder>[] = [
+  const upcomingColumns: Column<BackendPurchaseOrder>[] = [
     {
-      key: 'id',
+      key: 'po_number',
       header: 'PO Number',
-      render: (o) => <span className="font-mono text-accent-primary font-medium">{o.id}</span>,
+      render: (o) => <span className="font-mono text-accent-primary font-medium">{o.po_number}</span>,
     },
     {
-      key: 'supplierName',
+      key: 'supplier_name',
       header: 'Supplier',
       render: (o) => (
         <span
           className="font-medium hover:underline cursor-pointer"
-          onClick={() => navigate(`/suppliers/${o.supplierId}`)}
+          onClick={() => navigate(`/suppliers/${o.supplier_id}`)}
         >
-          {o.supplierName}
+          {o.supplier_name}
         </span>
       ),
     },
     {
-      key: 'itemDescription',
-      header: 'Item Lot / Material',
-      render: (o) => <span className="text-text-secondary truncate max-w-[220px] block">{o.itemDescription}</span>,
+      key: 'item_description',
+      header: 'Material / SKU',
+      render: (o) => <span className="text-text-secondary truncate max-w-[220px] block">{o.item_description}</span>,
     },
     {
-      key: 'expectedDelivery',
-      header: 'Expected Date',
-      render: (o) => <span className="tabular-nums text-text-secondary">{o.expectedDelivery}</span>,
+      key: 'expected_delivery_date',
+      header: 'ETA',
+      render: (o) => <span className="tabular-nums text-text-secondary">{o.expected_delivery_date || '—'}</span>,
     },
     {
-      key: 'totalAmount',
+      key: 'total_amount',
       header: 'Amount',
       align: 'right',
-      render: (o) => <span className="tabular-nums font-medium">${o.totalAmount.toLocaleString()}</span>,
+      render: (o) => <span className="tabular-nums font-medium">${o.total_amount.toLocaleString()}</span>,
     },
     {
       key: 'status',
@@ -100,11 +154,12 @@ export const Dashboard: React.FC = () => {
       align: 'center',
       render: (o) => {
         const variants: Record<string, 'success' | 'info' | 'warning' | 'danger' | 'neutral'> = {
-          Delivered: 'success',
-          'In Transit': 'info',
-          Pending: 'warning',
-          Delayed: 'danger',
-          Cancelled: 'neutral',
+          delivered: 'success',
+          approved: 'info',
+          'in-transit': 'info',
+          pending: 'warning',
+          delayed: 'danger',
+          cancelled: 'neutral',
         };
         return <Badge variant={variants[o.status] || 'neutral'} size="sm" dot>{o.status}</Badge>;
       },
@@ -117,19 +172,38 @@ export const Dashboard: React.FC = () => {
         <Button
           variant="ghost"
           size="sm"
-          onClick={() => navigate(`/orders?po=${o.id}`)}
+          onClick={() => navigate(`/orders?po=${o.po_number}`)}
           className="text-[12px] h-[28px] px-[8px]"
         >
-          Details
+          Manage
         </Button>
       ),
     },
   ];
 
-  const handleRefresh = () => {
-    setIsRefreshing(true);
-    setTimeout(() => setIsRefreshing(false), 400);
+  const roleDashboardCopy: Record<string, { title: string; subtitle: string }> = {
+    admin: {
+      title: 'Enterprise Operations Command Center',
+      subtitle: 'Full visibility across warehouse stock, purchase order approvals, suppliers, and audit logs.',
+    },
+    procurement_manager: {
+      title: 'Procurement & Vendor Command Center',
+      subtitle: 'Approve pending purchase orders, monitor supplier SLAs, and manage sourcing spend.',
+    },
+    warehouse_staff: {
+      title: 'Warehouse & Receiving Operations',
+      subtitle: 'Monitor bay capacity, record stock movements, and process Goods Receipts (GRN).',
+    },
+    analyst: {
+      title: 'Inventory & Risk Intelligence',
+      subtitle: 'Analyze product turnover, commodity price trends, and supplier risk exposure.',
+    },
+    viewer: {
+      title: 'Executive Operations Overview',
+      subtitle: 'Read-only visibility into current stock levels, active orders, and vendor status.',
+    },
   };
+  const activeCopy = (user && roleDashboardCopy[user.role]) || roleDashboardCopy.admin;
 
   return (
     <StaggerContainer className="space-y-[24px]">
@@ -138,15 +212,19 @@ export const Dashboard: React.FC = () => {
           <div>
             <div className="flex items-center gap-[8px]">
               <span className="px-[8px] py-[2px] rounded-full bg-white text-accent-primary text-[11px] font-semibold border border-indigo-100 shadow-xs flex items-center gap-[4px]">
-                <Sparkles size={12} /> Executive Intelligence
+                <Sparkles size={12} /> Role Workspace
               </span>
-              <span className="text-[12px] text-text-tertiary">Real-time procurement telemetry</span>
+              {user && (
+                <Badge variant={ROLE_BADGE_VARIANTS[user.role]} size="sm" dot>
+                  {ROLE_LABELS[user.role]}
+                </Badge>
+              )}
             </div>
             <h1 className="text-[24px] font-semibold text-text-primary tracking-tight mt-[6px]">
-              Procurement Command Center
+              {activeCopy.title}
             </h1>
             <p className="text-[13px] text-text-secondary mt-[2px]">
-              Enterprise supply chain metrics, commodity spend trends, and active supplier performance.
+              {activeCopy.subtitle}
             </p>
           </div>
           <div className="flex items-center gap-[8px] shrink-0">
@@ -154,68 +232,70 @@ export const Dashboard: React.FC = () => {
               variant="secondary"
               size="sm"
               icon={<RefreshCw size={14} className={isRefreshing ? 'animate-spin' : ''} />}
-              onClick={handleRefresh}
+              onClick={loadDashboard}
             >
               Refresh
             </Button>
             <Button
               variant="secondary"
               size="sm"
-              icon={<Download size={14} />}
-              onClick={() => alert('Exporting monthly procurement report (CSV / PDF)...')}
+              icon={<Package size={14} />}
+              onClick={() => navigate('/inventory')}
             >
-              Export Report
+              Warehouse 3D
             </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              icon={<ArrowUpRight size={14} />}
-              onClick={() => navigate('/orders?action=new')}
-            >
-              Create PO
-            </Button>
+            {can('orders:create') && (
+              <Button
+                variant="primary"
+                size="sm"
+                icon={<ArrowUpRight size={14} />}
+                onClick={() => navigate('/orders?action=new')}
+              >
+                Create PO
+              </Button>
+            )}
           </div>
         </div>
       </StaggerItem>
 
-      {/* ROW 1: 4 STAT CARDS */}
+      {/* ROW 1: 4 LIVE STAT CARDS */}
       <StaggerItem>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-[16px]">
           <StatCard
-            label="Total Active Suppliers"
-            countTo={214}
+            label="Warehouse Holding Value"
+            countTo={Number((metrics.inventory_value / 1000000).toFixed(2))}
+            decimals={2}
+            formatter={(v) => `$${v}M`}
+            accentColor="#D97706"
+            trend={{ value: `${metrics.low_stock_alerts} alerts`, direction: metrics.low_stock_alerts > 0 ? 'up' : 'down', label: `${metrics.total_skus} active SKUs` }}
+            sparklineData={[2.1, 2.2, 2.35, 2.4, Number((metrics.inventory_value / 1000000).toFixed(2)) || 2.4]}
+            icon={<Package size={18} className="text-amber-600" />}
+          />
+          <StatCard
+            label="Active Suppliers"
+            countTo={metrics.active_suppliers}
             accentColor="#4F46E5"
-            trend={{ value: "↑ 12", direction: "up", label: "vs last month" }}
-            sparklineData={[180, 185, 192, 198, 204, 210, 214]}
+            trend={{ value: `${metrics.high_risk_alerts} high risk`, direction: 'neutral', label: 'monitored vendors' }}
+            sparklineData={[8, 9, 9, 10, metrics.active_suppliers || 10]}
             icon={<Users size={18} className="text-accent-primary" />}
           />
           <StatCard
-            label="Active Purchase Orders"
-            countTo={1247}
+            label="Tracked Purchase Orders"
+            countTo={metrics.total_orders}
             accentColor="#2563EB"
-            trend={{ value: "↑ 8.4%", direction: "up", label: "order volume" }}
-            sparklineData={[1020, 1080, 1150, 1110, 1190, 1220, 1247]}
+            trend={{ value: `${metrics.on_time_delivery}%`, direction: 'up', label: 'on-time rate' }}
+            sparklineData={[4, 5, 6, 7, metrics.total_orders || 7]}
             icon={<ShoppingCart size={18} className="text-feature-orders" />}
           />
           <StatCard
-            label="On-Time Delivery Rate"
-            countTo={94.2}
-            decimals={1}
-            formatter={(value) => `${value}%`}
+            label="Total Active PO Spend"
+            countTo={Number((metrics.total_spend / 1000000).toFixed(2))}
+            decimals={2}
+            formatter={(v) => `$${v}M`}
             accentColor="#059669"
-            trend={{ value: "↑ 3.1%", direction: "up", label: "sla met" }}
-            sparklineData={[91.2, 91.8, 92.4, 93.0, 93.8, 93.9, 94.2]}
-            icon={<Activity size={18} className="text-feature-suppliers" />}
-          />
-          <StatCard
-            label="Total Spend YTD"
-            countTo={2.4}
-            decimals={1}
-            formatter={(value) => `$${value}M`}
-            accentColor="#4F46E5"
-            trend={{ value: "↓ 5.2%", direction: "down", label: "cost reduction" }}
-            sparklineData={[2.8, 2.7, 2.65, 2.58, 2.5, 2.44, 2.4]}
-            icon={<DollarSign size={18} className="text-accent-primary" />}
+            trend={{ value: 'Live DB', direction: 'up', label: 'non-cancelled orders' }}
+            sparklineData={[0.9, 1.0, 1.15, 1.2, Number((metrics.total_spend / 1000000).toFixed(2)) || 1.2]}
+            icon={<DollarSign size={18} className="text-semantic-success" />}
           />
         </div>
       </StaggerItem>
@@ -223,7 +303,6 @@ export const Dashboard: React.FC = () => {
       {/* ROW 2: SPEND TREND & ORDER DISTRIBUTION */}
       <StaggerItem>
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-[16px]">
-          {/* Spend Trend Area Chart (8 cols) */}
           <Card className="lg:col-span-8">
             <CardHeader
               title="Spend Trend (Last 12 Months)"
@@ -244,7 +323,7 @@ export const Dashboard: React.FC = () => {
                 <AreaChart data={spendTrendData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                   <defs>
                     <linearGradient id="spendGradient" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#4F46E5" stopOpacity={0.20} />
+                      <stop offset="5%" stopColor="#4F46E5" stopOpacity={0.2} />
                       <stop offset="95%" stopColor="#4F46E5" stopOpacity={0.0} />
                     </linearGradient>
                   </defs>
@@ -265,63 +344,28 @@ export const Dashboard: React.FC = () => {
                       return null;
                     }}
                   />
-                  <Area
-                    type="monotone"
-                    dataKey="spend"
-                    stroke="#4F46E5"
-                    strokeWidth={2}
-                    fillOpacity={1}
-                    fill="url(#spendGradient)"
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="baseline"
-                    stroke="#A1A1AA"
-                    strokeWidth={1.5}
-                    strokeDasharray="4 4"
-                    fill="none"
-                  />
+                  <Area type="monotone" dataKey="spend" stroke="#4F46E5" strokeWidth={2} fillOpacity={1} fill="url(#spendGradient)" />
+                  <Area type="monotone" dataKey="baseline" stroke="#A1A1AA" strokeWidth={1.5} strokeDasharray="4 4" fill="none" />
                 </AreaChart>
               </ResponsiveContainer>
             </CardBody>
           </Card>
 
-          {/* Order Status Distribution Donut Chart (4 cols) */}
           <Card className="lg:col-span-4">
             <CardHeader
               title="Order Status Distribution"
-              description="500 tracked global shipments"
+              description={`${metrics.total_orders} live purchase orders`}
             />
             <CardBody className="h-[280px] flex flex-col justify-between">
               <div className="h-[180px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <PieChart>
-                    <Pie
-                      data={orderStatusData}
-                      cx="50%"
-                      cy="50%"
-                      innerRadius={50}
-                      outerRadius={75}
-                      paddingAngle={3}
-                      dataKey="value"
-                    >
+                    <Pie data={orderStatusData} cx="50%" cy="50%" innerRadius={50} outerRadius={75} paddingAngle={3} dataKey="value">
                       {orderStatusData.map((entry, index) => (
                         <Cell key={`cell-${index}`} fill={entry.color} />
                       ))}
                     </Pie>
-                    <RechartsTooltip
-                      content={({ active, payload }) => {
-                        if (active && payload && payload.length) {
-                          return (
-                            <div className="bg-surface p-[8px] rounded-[6px] border border-border-default shadow-sm text-[12px]">
-                              <span className="font-semibold text-text-primary">{payload[0].name}: </span>
-                              <span className="text-text-secondary">{payload[0].value} orders</span>
-                            </div>
-                          );
-                        }
-                        return null;
-                      }}
-                    />
+                    <RechartsTooltip />
                   </PieChart>
                 </ResponsiveContainer>
               </div>
@@ -340,14 +384,13 @@ export const Dashboard: React.FC = () => {
         </div>
       </StaggerItem>
 
-      {/* ROW 3: TOP 5 SUPPLIERS & RECENT ACTIVITY */}
+      {/* ROW 3: TOP SUPPLIERS & LIVE ALERTS */}
       <StaggerItem>
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-[16px]">
-          {/* Top 5 Suppliers Table (6 cols) */}
           <Card className="lg:col-span-6">
             <CardHeader
               title="Top Suppliers by Performance"
-              description="Highest combined score across quality and SLA delivery"
+              description="Live database scores across quality, delivery, and cost"
               action={
                 <Button variant="ghost" size="sm" onClick={() => navigate('/suppliers')}>
                   View All
@@ -369,18 +412,16 @@ export const Dashboard: React.FC = () => {
                       <p className="text-[12px] text-text-tertiary">{s.country} • {s.commodity}</p>
                     </div>
                   </div>
-
                   <div className="flex items-center gap-[16px] shrink-0 text-right">
                     <div className="w-[100px] hidden sm:block">
                       <div className="flex justify-between text-[11px] text-text-tertiary mb-[2px]">
                         <span>Quality</span>
-                        <span className="tabular-nums font-medium text-text-primary">{s.qualityScore}%</span>
+                        <span className="tabular-nums font-medium text-text-primary">{s.quality_score}%</span>
                       </div>
                       <div className="w-full bg-subtle h-[5px] rounded-full overflow-hidden border border-border-default">
-                        <div className="bg-semantic-success h-full rounded-full" style={{ width: `${s.qualityScore}%` }} />
+                        <div className="bg-semantic-success h-full rounded-full" style={{ width: `${s.quality_score}%` }} />
                       </div>
                     </div>
-
                     <Badge variant="neutral" size="sm">{s.tier}</Badge>
                   </div>
                 </div>
@@ -388,33 +429,31 @@ export const Dashboard: React.FC = () => {
             </div>
           </Card>
 
-          {/* Recent Activity Feed Timeline (6 cols) */}
           <Card className="lg:col-span-6">
             <CardHeader
-              title="Recent Activity Feed"
-              description="Real-time order logs, supplier risk alerts, and audit updates"
+              title="Live Warehouse & Supply Alerts"
+              description="Triggered automatically when stock crosses reorder thresholds or POs arrive"
             />
             <div className="p-[20px] space-y-[16px] max-h-[360px] overflow-y-auto">
-              {mockActivityFeed.slice(0, 6).map((evt) => {
-                const borderColors = {
+              {notifications.slice(0, 6).map((evt) => {
+                const borderColors: Record<string, string> = {
                   critical: 'border-l-semantic-danger',
                   warning: 'border-l-semantic-warning',
-                  normal: 'border-l-border-strong',
+                  info: 'border-l-accent-primary',
                 };
                 return (
                   <div
                     key={evt.id}
-                    className={`pl-[14px] border-l-2 ${borderColors[evt.severity || 'normal']} space-y-[2px]`}
+                    onClick={() => navigate(evt.targetUrl || '/inventory')}
+                    className={`pl-[14px] border-l-2 ${borderColors[evt.type] || 'border-l-border-strong'} space-y-[2px] cursor-pointer hover:bg-subtle/60 py-[6px] pr-[8px] rounded-r-[6px] transition-colors`}
                   >
                     <div className="flex items-center justify-between text-[12px]">
-                      <span className="font-semibold text-text-primary">{evt.title}</span>
+                      <span className="font-semibold text-text-primary hover:text-accent-primary">{evt.title}</span>
                       <span className="text-text-tertiary flex items-center gap-[3px]">
-                        <Clock size={11} /> {evt.timestamp}
+                        <Clock size={11} /> {formatLocalDateTime(evt.createdAt)}
                       </span>
                     </div>
-                    <p className="text-[13px] text-text-secondary leading-[18px]">
-                      {evt.description}
-                    </p>
+                    <p className="text-[13px] text-text-secondary leading-[18px]">{evt.message}</p>
                   </div>
                 );
               })}
@@ -423,12 +462,12 @@ export const Dashboard: React.FC = () => {
         </div>
       </StaggerItem>
 
-      {/* ROW 4: UPCOMING DELIVERIES TABLE */}
+      {/* ROW 4: UPCOMING DELIVERIES */}
       <StaggerItem>
         <Card>
           <CardHeader
-            title="Upcoming Deliveries & Critical Shipments"
-            description="Purchase orders currently in transit or pending dispatch"
+            title="Active Purchase Orders & Pending Receipts"
+            description="Orders awaiting manager approval or warehouse goods receipt (GRN)"
             action={
               <Button variant="secondary" size="sm" onClick={() => navigate('/orders')}>
                 Manage All Orders
@@ -436,11 +475,7 @@ export const Dashboard: React.FC = () => {
             }
           />
           <div className="p-[20px]">
-            <Table
-              columns={upcomingColumns}
-              data={upcomingOrders}
-              keyExtractor={(o) => o.id}
-            />
+            <Table columns={upcomingColumns} data={upcomingOrders} keyExtractor={(o) => String(o.id)} />
           </div>
         </Card>
       </StaggerItem>

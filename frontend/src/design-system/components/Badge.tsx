@@ -32,14 +32,14 @@ export const Badge: React.FC<BadgeProps> = ({
   };
 
   const sizes = {
-    sm: 'text-[11px] h-[20px] px-[6px] gap-[4px] font-medium',
-    md: 'text-[12px] h-[24px] px-[8px] gap-[6px] font-medium',
+    sm: 'text-[11px] min-h-[22px] py-[2px] px-[8px] gap-[5px] font-medium',
+    md: 'text-[12px] min-h-[26px] py-[3px] px-[10px] gap-[6px] font-medium',
   };
 
   return (
     <span
       className={cn(
-        'inline-flex items-center rounded-full leading-none select-none tracking-[0.01em]',
+        'inline-flex items-center whitespace-nowrap shrink-0 rounded-full leading-none select-none tracking-[0.01em]',
         variants[variant],
         sizes[size],
         className
