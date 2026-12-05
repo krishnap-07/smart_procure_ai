@@ -12,7 +12,6 @@ const TEAM_ACCOUNTS: { role: UserRole; name: string; email: string }[] = [
   { role: 'admin', name: 'Krishna', email: 'admin@smartprocure.ai' },
   { role: 'procurement_manager', name: 'Aditya', email: 'manager@smartprocure.ai' },
   { role: 'warehouse_staff', name: 'Vedant', email: 'warehouse@smartprocure.ai' },
-  { role: 'analyst', name: 'Siddhant', email: 'analyst@smartprocure.ai' },
   { role: 'viewer', name: 'Rahul', email: 'viewer@smartprocure.ai' },
   { role: 'customer', name: 'Rohan Sharma', email: 'customer@smartprocure.ai' },
   { role: 'delivery_partner', name: 'Arjun Verma', email: 'delivery@smartprocure.ai' },

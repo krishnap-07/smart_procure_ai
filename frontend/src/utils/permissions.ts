@@ -99,7 +99,6 @@ export const ROLE_ALLOWED_PATHS: Record<UserRole, string[]> = {
     '/settings',
   ],
   analyst: [
-    '/dashboard',
     '/inventory',
     '/suppliers',
     '/analytics',
@@ -124,6 +123,7 @@ export const ROLE_ALLOWED_PATHS: Record<UserRole, string[]> = {
 export function getHomePathForRole(role?: UserRole | null): string {
   if (role === 'customer') return '/customer-portal';
   if (role === 'delivery_partner') return '/deliveries';
+  if (role === 'analyst') return '/analytics';
   return '/dashboard';
 }
 

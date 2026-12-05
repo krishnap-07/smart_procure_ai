@@ -13,6 +13,7 @@ from app.models.domain import (
     Notification,
     PurchaseOrder,
     RiskAssessment,
+    SalesOrder,
     Supplier,
     SupplierPerformance,
     User,
@@ -164,13 +165,13 @@ def seed(reset: bool = False):
         print("Seeding Purchase Orders...")
         now = datetime.now(timezone.utc)
         po_templates = [
-            ("PO-2026-01001", suppliers[4], inv_items[2], 60, 9180, "pending", 7, "Vikram Mehta", None, None),
-            ("PO-2026-01002", suppliers[3], inv_items[1], 120, 2420, "approved", 10, "Aarav Kulkarni", "Vikram Mehta", None),
-            ("PO-2026-01003", suppliers[0], inv_items[0], 100, 845, "in-transit", 5, "Vikram Mehta", "Vikram Mehta", None),
-            ("PO-2026-01004", suppliers[6], inv_items[4], 40, 1680, "delayed", -2, "Vikram Mehta", "Elena Rostova", None),
-            ("PO-2026-01005", suppliers[7], inv_items[5], 150, 142, "delivered", -5, "Vikram Mehta", "Vikram Mehta", "Aarav Kulkarni"),
-            ("PO-2026-01006", suppliers[8], inv_items[6], 80, 1140, "delivered", -12, "Vikram Mehta", "Elena Rostova", "Aarav Kulkarni"),
-            ("PO-2026-01007", suppliers[2], inv_items[7], 110, 920, "pending", 14, "Aarav Kulkarni", None, None),
+            ("PO-2026-01001", suppliers[4], inv_items[2], 60, 9180, "pending", 7, "Vedant", None, None),
+            ("PO-2026-01002", suppliers[3], inv_items[1], 120, 2420, "approved", 10, "Vedant", "Aditya", None),
+            ("PO-2026-01003", suppliers[0], inv_items[0], 100, 845, "in-transit", 5, "Aditya", "Aditya", None),
+            ("PO-2026-01004", suppliers[6], inv_items[4], 40, 1680, "delayed", -2, "Aditya", "Krishna", None),
+            ("PO-2026-01005", suppliers[7], inv_items[5], 150, 142, "delivered", -5, "Aditya", "Aditya", "Vedant"),
+            ("PO-2026-01006", suppliers[8], inv_items[6], 80, 1140, "delivered", -12, "Aditya", "Krishna", "Vedant"),
+            ("PO-2026-01007", suppliers[2], inv_items[7], 110, 920, "pending", 14, "Vedant", None, None),
         ]
         for po_num, sup, inv, qty, unit_p, status, due_offset, created_by, approved_by, received_by in po_templates:
             order_dt = now - timedelta(days=12)
@@ -194,6 +195,112 @@ def seed(reset: bool = False):
                 received_by=received_by,
             )
             db.add(po)
+            if status == "approved":
+                db.add(
+                    InventoryMovement(
+                        inventory_id=inv.id,
+                        sku=inv.item_code,
+                        item_name=inv.name,
+                        movement_type="ADJUSTMENT",
+                        quantity=float(qty),
+                        balance_before=float(inv.current_stock),
+                        balance_after=float(inv.current_stock),
+                        reference_type="purchase_order",
+                        reference_id=po_num,
+                        to_location=inv.warehouse_location,
+                        notes=f"PO {po_num} approved for {qty} {inv.unit} (awaiting delivery)",
+                        performed_by=approved_by or "Aditya",
+                        user_role=UserRole.procurement_manager.value,
+                    )
+                )
+            elif status == "delivered":
+                db.add(
+                    InventoryMovement(
+                        inventory_id=inv.id,
+                        sku=inv.item_code,
+                        item_name=inv.name,
+                        movement_type="INBOUND",
+                        quantity=float(qty),
+                        balance_before=max(0.0, float(inv.current_stock) - float(qty)),
+                        balance_after=float(inv.current_stock),
+                        reference_type="purchase_order",
+                        reference_id=po_num,
+                        to_location=inv.warehouse_location,
+                        notes=f"Received {po_num} ({qty} {inv.unit})",
+                        performed_by=received_by or "Vedant",
+                        user_role=UserRole.warehouse_staff.value,
+                    )
+                )
+        db.commit()
+
+        print("Seeding Sales Orders...")
+        so_templates = [
+            ("SO-2026-02001", "Rohan Sharma", "customer@smartprocure.ai", inv_items[0], 25, "pending", "", "unassigned", None, None),
+            ("SO-2026-02002", "Tata Motors Ltd", "orders@tatamotors.com", inv_items[7], 30, "pending", "", "unassigned", None, None),
+            ("SO-2026-02003", "Rohan Sharma", "customer@smartprocure.ai", inv_items[5], 40, "approved", "Arjun Verma", "assigned", "Aditya", None),
+            ("SO-2026-02004", "L&T Heavy Eng", "supply@lnt.com", inv_items[3], 35, "approved", "Arjun Verma", "assigned", "Aditya", None),
+            ("SO-2026-02005", "Bharat Forge", "procure@bharatforge.com", inv_items[6], 20, "dispatched", "Arjun Verma", "delivered", "Aditya", "Vedant"),
+        ]
+        for so_num, cust_name, cust_email, inv, qty, status, partner, del_status, approved_by, dispatched_by in so_templates:
+            unit_p = round(float(inv.unit_cost) * 1.15, 2)
+            so = SalesOrder(
+                so_number=so_num,
+                customer_name=cust_name,
+                customer_email=cust_email,
+                inventory_item_id=inv.id,
+                quantity=qty,
+                unit=inv.unit,
+                unit_price=unit_p,
+                total_amount=round(qty * unit_p, 2),
+                status=status,
+                delivery_partner_name=partner,
+                delivery_status=del_status,
+                order_date=now - timedelta(days=4),
+                expected_delivery_date=now + timedelta(days=3),
+                dispatched_at=now - timedelta(days=1) if status == "dispatched" else None,
+                created_by=cust_name,
+                approved_by=approved_by,
+                dispatched_by=dispatched_by,
+            )
+            db.add(so)
+            if status == "approved":
+                db.add(
+                    InventoryMovement(
+                        inventory_id=inv.id,
+                        sku=inv.item_code,
+                        item_name=inv.name,
+                        movement_type="ADJUSTMENT",
+                        quantity=float(qty),
+                        balance_before=float(inv.current_stock),
+                        balance_after=float(inv.current_stock),
+                        reference_type="sales_order",
+                        reference_id=so_num,
+                        from_location=inv.warehouse_location,
+                        to_location=cust_name,
+                        notes=f"Sales Order {so_num} approved for {cust_name} ({qty} {inv.unit})",
+                        performed_by=approved_by or "Aditya",
+                        user_role=UserRole.procurement_manager.value,
+                    )
+                )
+            elif status == "dispatched":
+                db.add(
+                    InventoryMovement(
+                        inventory_id=inv.id,
+                        sku=inv.item_code,
+                        item_name=inv.name,
+                        movement_type="OUTBOUND",
+                        quantity=float(qty),
+                        balance_before=float(inv.current_stock) + float(qty),
+                        balance_after=float(inv.current_stock),
+                        reference_type="sales_order",
+                        reference_id=so_num,
+                        from_location=inv.warehouse_location,
+                        to_location=cust_name,
+                        notes=f"Dispatched {so_num} to {cust_name}",
+                        performed_by=dispatched_by or "Vedant",
+                        user_role=UserRole.warehouse_staff.value,
+                    )
+                )
         db.commit()
 
         print("Seeding Notifications & Audit Logs...")

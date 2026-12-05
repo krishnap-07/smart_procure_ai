@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { PageHeader } from '../design-system/components/PageHeader';
 import { StatCard } from '../design-system/components/StatCard';
 import { Card, CardHeader, CardBody } from '../design-system/components/Card';
@@ -6,7 +6,7 @@ import { Button } from '../design-system/components/Button';
 import { Badge } from '../design-system/components/Badge';
 import { Table, Column } from '../design-system/components/Table';
 import { Drawer } from '../design-system/components/Drawer';
-import { mockSuppliers, Supplier } from '../data/mockData';
+import { BackendSupplier, suppliersApi } from '../services/api';
 import { AlertTriangle, ShieldCheck, ShieldAlert, Download, Sparkles } from 'lucide-react';
 import { downloadReportPDF } from '../utils/exportData';
 import toast from 'react-hot-toast';
@@ -24,29 +24,53 @@ import {
 } from 'recharts';
 
 export const RiskAssessment: React.FC = () => {
-  const [selectedSupplier, setSelectedSupplier] = useState<Supplier | null>(null);
+  const [suppliers, setSuppliers] = useState<BackendSupplier[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [selectedSupplier, setSelectedSupplier] = useState<BackendSupplier | null>(null);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
 
+  useEffect(() => {
+    suppliersApi
+      .list()
+      .then((list) => setSuppliers(list))
+      .catch(() => toast.error('Failed to load supplier risk data'))
+      .finally(() => setLoading(false));
+  }, []);
+
+  const highRiskCount = useMemo(() => suppliers.filter((s) => s.risk_tier === 'High').length, [suppliers]);
+  const mediumRiskCount = useMemo(() => suppliers.filter((s) => s.risk_tier === 'Medium').length, [suppliers]);
+  const lowRiskCount = useMemo(() => suppliers.filter((s) => s.risk_tier === 'Low').length, [suppliers]);
+
   // 2D Risk Matrix Scatter Data (Probability vs Impact)
-  const matrixData = mockSuppliers.map((s) => ({
-    id: s.id,
-    name: s.name,
-    probability: Math.round(s.geopoliticalRisk * 0.8 + s.operationalRisk * 0.2),
-    impact: Math.round((s.annualSpend / 50000000) * 100),
-    spend: s.annualSpend,
-    riskLevel: s.riskLevel,
-  }));
+  const matrixData = useMemo(
+    () =>
+      suppliers.map((s) => ({
+        id: s.id,
+        name: s.name,
+        probability: Math.round(s.geopolitical_risk_score * 0.7 + (100 - s.delivery_score) * 0.3),
+        impact: Math.min(100, Math.round((s.annual_spend / 50000000) * 100)),
+        spend: s.annual_spend,
+        riskLevel: s.risk_tier,
+      })),
+    [suppliers],
+  );
 
-  // Risk by category bar chart
-  const categoryRiskData = [
-    { category: 'Chemicals', avgRisk: 52 },
-    { category: 'Rare Earth', avgRisk: 48 },
-    { category: 'Steel & Metals', avgRisk: 26 },
-    { category: 'Semiconductors', avgRisk: 34 },
-    { category: 'Logistics', avgRisk: 38 },
-  ];
+  // Risk by category bar chart derived from live suppliers
+  const categoryRiskData = useMemo(() => {
+    const groups = new Map<string, { sum: number; count: number }>();
+    for (const s of suppliers) {
+      const curr = groups.get(s.industry) || { sum: 0, count: 0 };
+      curr.sum += s.risk_score;
+      curr.count += 1;
+      groups.set(s.industry, curr);
+    }
+    return Array.from(groups.entries()).map(([category, v]) => ({
+      category,
+      avgRisk: Math.round(v.sum / v.count),
+    }));
+  }, [suppliers]);
 
-  const columns: Column<Supplier>[] = [
+  const columns: Column<BackendSupplier>[] = [
     {
       key: 'name',
       header: 'Supplier Organization',
@@ -61,7 +85,7 @@ export const RiskAssessment: React.FC = () => {
       ),
     },
     {
-      key: 'riskScore',
+      key: 'risk_score',
       header: 'Composite Risk Score',
       align: 'right',
       sortable: true,
@@ -69,37 +93,45 @@ export const RiskAssessment: React.FC = () => {
         <div className="flex items-center justify-end gap-[8px]">
           <div className="w-[60px] bg-subtle h-[5px] rounded-full overflow-hidden border border-border-default">
             <div
-              className={`h-full rounded-full ${s.riskScore > 60 ? 'bg-semantic-danger' : s.riskScore > 30 ? 'bg-semantic-warning' : 'bg-semantic-success'}`}
-              style={{ width: `${s.riskScore}%` }}
+              className={`h-full rounded-full ${s.risk_score > 60 ? 'bg-semantic-danger' : s.risk_score > 30 ? 'bg-semantic-warning' : 'bg-semantic-success'}`}
+              style={{ width: `${s.risk_score}%` }}
             />
           </div>
-          <span className="tabular-nums font-semibold text-[13px]">{s.riskScore.toFixed(1)}</span>
+          <span className="tabular-nums font-semibold text-[13px]">{s.risk_score.toFixed(1)}</span>
         </div>
       ),
     },
     {
-      key: 'financialStability',
-      header: 'Financial',
+      key: 'financial_risk_score',
+      header: 'Financial Stability',
       align: 'right',
       sortable: true,
-      render: (s) => <span className="tabular-nums text-text-secondary">{s.financialStability}/100</span>,
+      render: (s) => (
+        <span className="tabular-nums text-text-secondary">
+          {Math.max(0, Math.round(100 - s.financial_risk_score))}/100
+        </span>
+      ),
     },
     {
-      key: 'operationalRisk',
-      header: 'Operational',
+      key: 'delivery_score',
+      header: 'Operational Risk',
       align: 'right',
       sortable: true,
-      render: (s) => <span className="tabular-nums text-text-secondary">{s.operationalRisk}/100</span>,
+      render: (s) => (
+        <span className="tabular-nums text-text-secondary">
+          {Math.max(0, Math.round(100 - s.delivery_score))}/100
+        </span>
+      ),
     },
     {
-      key: 'geopoliticalRisk',
+      key: 'geopolitical_risk_score',
       header: 'Geopolitical',
       align: 'right',
       sortable: true,
-      render: (s) => <span className="tabular-nums text-text-secondary">{s.geopoliticalRisk}/100</span>,
+      render: (s) => <span className="tabular-nums text-text-secondary">{Math.round(s.geopolitical_risk_score)}/100</span>,
     },
     {
-      key: 'riskLevel',
+      key: 'risk_tier',
       header: 'Tier Level',
       align: 'center',
       sortable: true,
@@ -109,7 +141,7 @@ export const RiskAssessment: React.FC = () => {
           Medium: 'warning',
           High: 'danger',
         };
-        return <Badge variant={variants[s.riskLevel] || 'neutral'} size="sm" dot>{s.riskLevel}</Badge>;
+        return <Badge variant={variants[s.risk_tier] || 'neutral'} size="sm" dot>{s.risk_tier}</Badge>;
       },
     },
     {
@@ -137,7 +169,7 @@ export const RiskAssessment: React.FC = () => {
     <div className="space-y-[24px]">
       <PageHeader
         title="Supplier Risk Assessment Matrix"
-        description="Autonomous multi-factor scoring synthesizing geopolitical exposure, operational bottlenecks, balance sheet health, and ESG compliance."
+        description={`Live multi-factor risk scoring across all ${suppliers.length} active suppliers in your network.`}
         breadcrumbs={[{ label: 'Dashboard', href: '/dashboard' }, { label: 'Risk Assessment' }]}
         actions={
           <Button
@@ -149,16 +181,16 @@ export const RiskAssessment: React.FC = () => {
                 'smartprocure_risk_audit.pdf',
                 'SmartProcure Vendor Risk Audit',
                 [
-                  `Total Evaluated Suppliers: ${mockSuppliers.length}`,
-                  `High Risk Vendors: ${mockSuppliers.filter((s) => s.riskLevel === 'High').length}`,
+                  `Total Evaluated Suppliers: ${suppliers.length}`,
+                  `High Risk Vendors: ${highRiskCount}`,
                 ],
                 'Supplier Risk Matrix',
-                mockSuppliers.slice(0, 25).map((s) => [
+                suppliers.slice(0, 25).map((s) => [
                   s.name,
                   s.country,
                   s.commodity,
-                  `${s.riskScore.toFixed(1)}`,
-                  s.riskLevel,
+                  `${s.risk_score.toFixed(1)}`,
+                  s.risk_tier,
                 ]),
                 ['Supplier', 'Country', 'Commodity', 'Score', 'Level'],
               );
@@ -173,21 +205,21 @@ export const RiskAssessment: React.FC = () => {
       {/* OVERVIEW STAT CARDS */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-[16px]">
         <StatCard
-          label="High Risk Suppliers"
-          value="12"
-          trend={{ value: "Action Required", direction: "down" }}
+          label={`High Risk Suppliers (${suppliers.length} Total)`}
+          value={loading ? '...' : String(highRiskCount)}
+          trend={{ value: 'Action Required', direction: 'down' }}
           icon={<AlertTriangle size={18} className="text-semantic-danger" />}
         />
         <StatCard
           label="Medium Risk Suppliers"
-          value="34"
-          trend={{ value: "Active Monitoring", direction: "neutral" }}
+          value={loading ? '...' : String(mediumRiskCount)}
+          trend={{ value: 'Active Monitoring', direction: 'neutral' }}
           icon={<ShieldAlert size={18} className="text-semantic-warning" />}
         />
         <StatCard
           label="Low Risk (Secure) Suppliers"
-          value="168"
-          trend={{ value: "Qualified Base", direction: "up" }}
+          value={loading ? '...' : String(lowRiskCount)}
+          trend={{ value: 'Qualified Base', direction: 'up' }}
           icon={<ShieldCheck size={18} className="text-semantic-success" />}
         />
       </div>
@@ -255,14 +287,14 @@ export const RiskAssessment: React.FC = () => {
       {/* SUPPLIER RISK TABLE */}
       <Card>
         <CardHeader
-          title="Comprehensive Vendor Risk Register"
+          title={`Comprehensive Vendor Risk Register (${suppliers.length} Suppliers)`}
           description="Detailed breakdown across all scored strategic supply partners"
         />
         <div className="p-[20px]">
           <Table
             columns={columns}
-            data={mockSuppliers}
-            keyExtractor={(s) => s.id}
+            data={suppliers}
+            keyExtractor={(s) => String(s.id)}
             onRowClick={(s) => {
               setSelectedSupplier(s);
               setIsDrawerOpen(true);
@@ -276,7 +308,7 @@ export const RiskAssessment: React.FC = () => {
         isOpen={isDrawerOpen}
         onClose={() => setIsDrawerOpen(false)}
         title={selectedSupplier ? `${selectedSupplier.name} - Risk Evaluation` : 'Risk Audit'}
-        description={selectedSupplier ? `${selectedSupplier.industry} • Risk Tier: ${selectedSupplier.riskLevel}` : ''}
+        description={selectedSupplier ? `${selectedSupplier.industry} • Risk Tier: ${selectedSupplier.risk_tier}` : ''}
         footer={
           <>
             <Button variant="secondary" onClick={() => setIsDrawerOpen(false)}>
@@ -294,11 +326,11 @@ export const RiskAssessment: React.FC = () => {
               <div>
                 <span className="text-[12px] text-text-tertiary">Overall Composite Score</span>
                 <div className="text-[24px] font-semibold text-text-primary tabular-nums mt-[2px]">
-                  {selectedSupplier.riskScore.toFixed(1)} / 100
+                  {selectedSupplier.risk_score.toFixed(1)} / 100
                 </div>
               </div>
-              <Badge variant={selectedSupplier.riskLevel === 'High' ? 'danger' : selectedSupplier.riskLevel === 'Medium' ? 'warning' : 'success'} size="md" dot>
-                {selectedSupplier.riskLevel} Risk Tier
+              <Badge variant={selectedSupplier.risk_tier === 'High' ? 'danger' : selectedSupplier.risk_tier === 'Medium' ? 'warning' : 'success'} size="md" dot>
+                {selectedSupplier.risk_tier} Risk Tier
               </Badge>
             </div>
 
@@ -308,28 +340,28 @@ export const RiskAssessment: React.FC = () => {
                 <div>
                   <div className="flex justify-between text-[12px] mb-[2px]">
                     <span className="text-text-secondary">Geopolitical Exposure</span>
-                    <span className="tabular-nums font-medium text-text-primary">{selectedSupplier.geopoliticalRisk}/100</span>
+                    <span className="tabular-nums font-medium text-text-primary">{Math.round(selectedSupplier.geopolitical_risk_score)}/100</span>
                   </div>
                   <div className="w-full bg-subtle h-[5px] rounded-full overflow-hidden border border-border-default">
-                    <div className="bg-semantic-warning h-full rounded-full" style={{ width: `${selectedSupplier.geopoliticalRisk}%` }} />
+                    <div className="bg-semantic-warning h-full rounded-full" style={{ width: `${selectedSupplier.geopolitical_risk_score}%` }} />
                   </div>
                 </div>
                 <div>
                   <div className="flex justify-between text-[12px] mb-[2px]">
                     <span className="text-text-secondary">Operational Fragility</span>
-                    <span className="tabular-nums font-medium text-text-primary">{selectedSupplier.operationalRisk}/100</span>
+                    <span className="tabular-nums font-medium text-text-primary">{Math.max(0, Math.round(100 - selectedSupplier.delivery_score))}/100</span>
                   </div>
                   <div className="w-full bg-subtle h-[5px] rounded-full overflow-hidden border border-border-default">
-                    <div className="bg-semantic-danger h-full rounded-full" style={{ width: `${selectedSupplier.operationalRisk}%` }} />
+                    <div className="bg-semantic-danger h-full rounded-full" style={{ width: `${Math.max(0, 100 - selectedSupplier.delivery_score)}%` }} />
                   </div>
                 </div>
                 <div>
                   <div className="flex justify-between text-[12px] mb-[2px]">
                     <span className="text-text-secondary">Regulatory & ESG Non-Compliance</span>
-                    <span className="tabular-nums font-medium text-text-primary">{selectedSupplier.complianceRisk}/100</span>
+                    <span className="tabular-nums font-medium text-text-primary">{Math.round(selectedSupplier.compliance_risk_score)}/100</span>
                   </div>
                   <div className="w-full bg-subtle h-[5px] rounded-full overflow-hidden border border-border-default">
-                    <div className="bg-semantic-success h-full rounded-full" style={{ width: `${selectedSupplier.complianceRisk}%` }} />
+                    <div className="bg-semantic-success h-full rounded-full" style={{ width: `${selectedSupplier.compliance_risk_score}%` }} />
                   </div>
                 </div>
               </div>

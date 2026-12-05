@@ -71,7 +71,7 @@ export const StatCard: React.FC<StatCardProps> = ({
         : accentColor || '#4F46E5';
 
     return (
-      <svg width={width} height={height} className="overflow-visible">
+      <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-[26px] overflow-hidden">
         <motion.path
           d={pathD}
           fill="none"
@@ -90,26 +90,26 @@ export const StatCard: React.FC<StatCardProps> = ({
   return (
     <div
       className={cn(
-        'bg-surface border border-border-default rounded-[12px] p-[20px] shadow-xs flex flex-col justify-between',
+        'bg-surface border border-border-default rounded-[12px] p-[20px] shadow-xs flex flex-col justify-between overflow-hidden min-w-0',
         'transition-[transform,box-shadow,border-color] duration-200 ease-[cubic-bezier(0.4,0,0.2,1)]',
         'hover:-translate-y-[2px] hover:border-accent-light hover:shadow-md',
         className
       )}
     >
-      <div className="flex items-center justify-between gap-[12px] mb-[12px]">
-        <span className="text-[13px] font-medium text-text-secondary">{label}</span>
-        {icon && <span className="text-text-tertiary">{icon}</span>}
+      <div className="flex items-center justify-between gap-[12px] mb-[12px] min-w-0">
+        <span className="text-[13px] font-medium text-text-secondary truncate">{label}</span>
+        {icon && <span className="text-text-tertiary shrink-0">{icon}</span>}
       </div>
 
-      <div className="flex items-baseline justify-between gap-[12px]">
-        <div className="text-[28px] font-semibold text-text-primary leading-[34px] tracking-[-0.01em] tabular-nums">
+      <div className="flex items-end justify-between gap-[8px] min-w-0">
+        <div className="text-[22px] sm:text-[24px] xl:text-[26px] font-semibold text-text-primary leading-[30px] tracking-[-0.01em] tabular-nums min-w-0 truncate">
           {countTo !== undefined ? (
             <CountUp to={countTo} decimals={decimals} formatter={formatter} />
           ) : (
             value ?? '—'
           )}
         </div>
-        {sparklineData && <div className="self-end pb-[2px]">{renderSparkline()}</div>}
+        {sparklineData && <div className="shrink-0 w-[64px] pb-[2px]">{renderSparkline()}</div>}
       </div>
 
       {trend && (

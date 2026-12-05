@@ -544,7 +544,7 @@ export const analyticsApi = {
     current_price: number;
     predicted_price: number;
     change_pct: number;
-    recommendation: 'Buy Now' | 'Wait' | 'Monitor';
+    recommendation: 'Buy Now' | 'Hold' | 'Wait' | 'Sell';
     series: { date: string; price: number | null; forecast: number | null; lowerBound: number | null; upperBound: number | null }[];
   }> {
     return cachedGet(`/api/analytics/forecasts/prices?sku=${encodeURIComponent(sku)}&periods=${periods}`);
@@ -557,7 +557,7 @@ export const analyticsApi = {
     current_price: number;
     predicted_price: number;
     change_pct: number;
-    action: 'Buy Now' | 'Wait' | 'Monitor';
+    action: 'Buy Now' | 'Hold' | 'Wait' | 'Sell';
   }[]> {
     return cachedGet('/api/analytics/forecasts/summary');
   },

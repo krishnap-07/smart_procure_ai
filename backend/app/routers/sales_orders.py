@@ -207,6 +207,29 @@ def approve_sales_order(
 
     so.status = "approved"
     so.approved_by = current_user.full_name or current_user.email
+    if so.inventory_item_id:
+        inv = db.query(Inventory).filter(Inventory.id == so.inventory_item_id).first()
+        if inv:
+            role_val = current_user.role.value if isinstance(current_user.role, UserRole) else str(current_user.role)
+            cur_stock = float(inv.current_stock)
+            db.add(
+                InventoryMovement(
+                    inventory_id=inv.id,
+                    sku=inv.item_code,
+                    item_name=inv.name,
+                    movement_type="ADJUSTMENT",
+                    quantity=float(so.quantity or 0),
+                    balance_before=cur_stock,
+                    balance_after=cur_stock,
+                    reference_type="sales_order",
+                    reference_id=so.so_number,
+                    from_location=inv.warehouse_location,
+                    to_location=so.customer_name,
+                    notes=f"Sales Order {so.so_number} approved for {so.customer_name} ({so.quantity} {so.unit})",
+                    performed_by=current_user.full_name or current_user.email,
+                    user_role=role_val,
+                )
+            )
     _log_audit(db, current_user, "SO_APPROVE", so.so_number, f"Approved customer order {so.so_number}")
     db.commit()
     db.refresh(so)

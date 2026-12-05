@@ -1074,7 +1074,7 @@ export const Inventory: React.FC = () => {
                         className="w-full"
                         onClick={() => handleDraftReorderPO(selectedItem)}
                       >
-                        Draft Replenishment PO
+                        {user?.role === 'warehouse_staff' ? 'Request Fillup (To Manager)' : 'Draft Replenishment PO'}
                       </Button>
                     )}
 
@@ -1182,7 +1182,7 @@ export const Inventory: React.FC = () => {
                               size="sm"
                               onClick={() => handleDraftReorderPO(item)}
                             >
-                              Reorder PO
+                              {user?.role === 'warehouse_staff' ? 'Request Fillup' : 'Reorder PO'}
                             </Button>
                           )}
                         </div>

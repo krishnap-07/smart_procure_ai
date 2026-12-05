@@ -21,11 +21,14 @@ import {
 import { useNavigate } from 'react-router-dom';
 import {
   analyticsApi,
+  BackendInventoryItem,
   BackendPurchaseOrder,
   BackendSupplier,
+  inventoryApi,
   ordersApi,
   suppliersApi,
 } from '../services/api';
+import toast from 'react-hot-toast';
 import { useAuthStore } from '../store/authStore';
 import { ROLE_BADGE_VARIANTS, ROLE_LABELS } from '../utils/permissions';
 import { formatLocalDateTime } from '../utils/dateTime';
@@ -48,29 +51,67 @@ export const Dashboard: React.FC = () => {
   });
   const [suppliers, setSuppliers] = useState<BackendSupplier[]>([]);
   const [orders, setOrders] = useState<BackendPurchaseOrder[]>([]);
+  const [inventoryItems, setInventoryItems] = useState<BackendInventoryItem[]>([]);
+  const [requestingFillupId, setRequestingFillupId] = useState<number | null>(null);
   const [notifications, setNotifications] = useState<
     { id: string; title: string; message: string; type: string; targetUrl?: string; createdAt: string }[]
   >([]);
 
+  const isWarehouseStaff = user?.role === 'warehouse_staff';
+
   const loadDashboard = useCallback(async () => {
     setIsRefreshing(true);
     try {
-      const [dash, supList, poList, notifList] = await Promise.all([
+      const [dash, supList, poList, notifList, invRes] = await Promise.all([
         analyticsApi.dashboard(),
         suppliersApi.list(),
         ordersApi.list(),
         analyticsApi.notifications(),
+        inventoryApi.list(),
       ]);
       setMetrics(dash);
       setSuppliers(supList);
       setOrders(poList);
       setNotifications(notifList);
+      setInventoryItems(invRes.items);
     } catch {
       // ignore transient errors
     } finally {
       setIsRefreshing(false);
     }
   }, []);
+
+  const handleRequestFillupToManager = async (item: BackendInventoryItem) => {
+    const supplierId = item.supplier_id || suppliers[0]?.id;
+    if (!supplierId) {
+      toast.error('No supplier available for fillup request');
+      return;
+    }
+    const orderQty = Math.max(25, Math.round(item.max_capacity - item.current_stock));
+    setRequestingFillupId(item.id);
+    try {
+      const po = await ordersApi.create({
+        supplier_id: supplierId,
+        inventory_item_id: item.id,
+        commodity: item.category,
+        item_description: `[Warehouse Fillup Request] ${item.name}`,
+        quantity: orderQty,
+        unit: item.unit,
+        unit_price: item.unit_cost,
+      });
+      await analyticsApi.createNotification({
+        title: `Fillup Request from Warehouse: ${item.sku}`,
+        message: `${user?.full_name || 'Warehouse Staff'} requested ${orderQty} ${item.unit} of ${item.name} (${po.po_number}) for Manager approval.`,
+        severity: item.current_stock <= item.reorder_level ? 'critical' : 'warning',
+      });
+      toast.success(`Fillup request ${po.po_number} sent to Manager for approval!`);
+      await loadDashboard();
+    } catch (err: any) {
+      toast.error(err?.response?.data?.detail || 'Could not submit fillup request');
+    } finally {
+      setRequestingFillupId(null);
+    }
+  };
 
   useEffect(() => {
     loadDashboard();
@@ -191,12 +232,8 @@ export const Dashboard: React.FC = () => {
       subtitle: 'Approve pending purchase orders, monitor supplier SLAs, and manage sourcing spend.',
     },
     warehouse_staff: {
-      title: 'Warehouse & Receiving Operations',
-      subtitle: 'Monitor bay capacity, record stock movements, and process Goods Receipts (GRN).',
-    },
-    analyst: {
-      title: 'Inventory & Risk Intelligence',
-      subtitle: 'Analyze product turnover, commodity price trends, and supplier risk exposure.',
+      title: 'Warehouse Stock Monitoring & Fillup Requests',
+      subtitle: 'Monitor warehouse stock levels and send material fillup requests to the Procurement Manager for approval.',
     },
     viewer: {
       title: 'Executive Operations Overview',
@@ -204,6 +241,150 @@ export const Dashboard: React.FC = () => {
     },
   };
   const activeCopy = (user && roleDashboardCopy[user.role]) || roleDashboardCopy.admin;
+
+  if (isWarehouseStaff) {
+    const lowStockItems = inventoryItems.filter((i) => i.current_stock <= i.reorder_level);
+    return (
+      <StaggerContainer className="space-y-[24px]">
+        <StaggerItem>
+          <div className="rounded-[12px] p-[20px] bg-hero-gradient border border-border-default shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-[16px]">
+            <div>
+              <div className="flex items-center gap-[8px]">
+                <span className="px-[8px] py-[2px] rounded-full bg-white text-accent-primary text-[11px] font-semibold border border-indigo-100 shadow-xs flex items-center gap-[4px]">
+                  <Sparkles size={12} /> Warehouse Workspace
+                </span>
+                {user && (
+                  <Badge variant={ROLE_BADGE_VARIANTS[user.role]} size="sm" dot>
+                    {ROLE_LABELS[user.role]}
+                  </Badge>
+                )}
+              </div>
+              <h1 className="text-[24px] font-semibold text-text-primary tracking-tight mt-[6px]">
+                {activeCopy.title}
+              </h1>
+              <p className="text-[13px] text-text-secondary mt-[2px]">
+                {activeCopy.subtitle}
+              </p>
+            </div>
+            <div className="flex items-center gap-[8px] shrink-0">
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={<RefreshCw size={14} className={isRefreshing ? 'animate-spin' : ''} />}
+                onClick={loadDashboard}
+              >
+                Refresh
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                icon={<Package size={14} />}
+                onClick={() => navigate('/inventory')}
+              >
+                Open 3D Warehouse
+              </Button>
+            </div>
+          </div>
+        </StaggerItem>
+
+        <StaggerItem>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-[16px]">
+            <StatCard
+              label="Total Warehouse SKUs"
+              countTo={inventoryItems.length}
+              accentColor="#D97706"
+              icon={<Package size={18} className="text-amber-600" />}
+            />
+            <StatCard
+              label="Low / Critical Stock Items"
+              countTo={lowStockItems.length}
+              accentColor="#B91C1C"
+              icon={<Clock size={18} className="text-semantic-danger" />}
+            />
+            <StatCard
+              label="Pending Manager Approval"
+              countTo={orders.filter((o) => o.status === 'pending').length}
+              accentColor="#2563EB"
+              icon={<ShoppingCart size={18} className="text-feature-orders" />}
+            />
+          </div>
+        </StaggerItem>
+
+        <StaggerItem>
+          <Card>
+            <CardHeader
+              title="Warehouse Stock Monitor & Manager Fillup Requests"
+              description="Request a fillup for low stock materials — requests go to the Procurement Manager for approval before the order is placed."
+            />
+            <div className="p-[16px] overflow-x-auto">
+              <table className="w-full text-left text-[13px]">
+                <thead className="bg-subtle border-b border-border-default text-text-secondary text-[12px]">
+                  <tr>
+                    <th className="p-[10px]">SKU / Material</th>
+                    <th className="p-[10px]">Bay Location</th>
+                    <th className="p-[10px] text-right">Current Stock</th>
+                    <th className="p-[10px] text-right">Reorder Level</th>
+                    <th className="p-[10px] text-center">Status</th>
+                    <th className="p-[10px] text-right">Fillup Request</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border-default">
+                  {inventoryItems.map((item) => {
+                    const isLow = item.current_stock <= item.reorder_level;
+                    const pendingReq = orders.find(
+                      (o) => o.inventory_item_id === item.id && o.status === 'pending',
+                    );
+                    return (
+                      <tr key={item.id} className="hover:bg-subtle/40">
+                        <td className="p-[10px]">
+                          <div className="font-mono text-[12px] text-accent-primary font-medium">{item.sku}</div>
+                          <div className="font-medium text-text-primary">{item.name}</div>
+                        </td>
+                        <td className="p-[10px] text-text-secondary font-mono text-[12px]">
+                          {item.warehouse_location}
+                        </td>
+                        <td className="p-[10px] text-right tabular-nums font-semibold">
+                          {item.current_stock} / {item.max_capacity} {item.unit}
+                        </td>
+                        <td className="p-[10px] text-right tabular-nums text-text-secondary">
+                          {item.reorder_level} {item.unit}
+                        </td>
+                        <td className="p-[10px] text-center">
+                          <Badge
+                            variant={item.status === 'Critical' ? 'danger' : item.status === 'Low Stock' ? 'warning' : 'success'}
+                            size="sm"
+                            dot
+                          >
+                            {item.status}
+                          </Badge>
+                        </td>
+                        <td className="p-[10px] text-right">
+                          {pendingReq ? (
+                            <Badge variant="info" size="sm">
+                              Sent ({pendingReq.po_number})
+                            </Badge>
+                          ) : (
+                            <Button
+                              variant={isLow ? 'primary' : 'secondary'}
+                              size="sm"
+                              loading={requestingFillupId === item.id}
+                              onClick={() => handleRequestFillupToManager(item)}
+                            >
+                              Request Fillup (To Manager)
+                            </Button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </StaggerItem>
+      </StaggerContainer>
+    );
+  }
 
   return (
     <StaggerContainer className="space-y-[24px]">

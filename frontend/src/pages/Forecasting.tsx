@@ -12,13 +12,15 @@ import {
   CartesianGrid,
   Tooltip as RechartsTooltip,
   ResponsiveContainer,
-  Area,
-  ComposedChart,
+  LineChart,
   Line,
+  Legend,
 } from 'recharts';
 import { analyticsApi } from '../services/api';
 import { downloadCSV } from '../utils/exportData';
 import toast from 'react-hot-toast';
+
+type ForecastAdvice = 'Buy Now' | 'Hold' | 'Wait' | 'Sell';
 
 interface ForecastRow {
   sku: string;
@@ -28,8 +30,22 @@ interface ForecastRow {
   current_price: number;
   predicted_price: number;
   change_pct: number;
-  action: 'Buy Now' | 'Wait' | 'Monitor';
+  action: ForecastAdvice;
 }
+
+const ADVICE_BADGE_VARIANT: Record<ForecastAdvice, 'warning' | 'info' | 'success' | 'danger'> = {
+  'Buy Now': 'warning',
+  Hold: 'info',
+  Wait: 'success',
+  Sell: 'danger',
+};
+
+const ADVICE_HINT: Record<ForecastAdvice, string> = {
+  'Buy Now': 'Price projected to rise — buy before cost increases.',
+  Hold: 'Price is stable — hold current stock levels.',
+  Wait: 'Price expected to dip — wait for a lower entry.',
+  Sell: 'Value projected to drop — sell or trim excess stock.',
+};
 
 export const Forecasting: React.FC = () => {
   const [selectedSku, setSelectedSku] = useState<string>('STL-HR-001');
@@ -42,7 +58,7 @@ export const Forecasting: React.FC = () => {
     current_price: number;
     predicted_price: number;
     change_pct: number;
-    recommendation: 'Buy Now' | 'Wait' | 'Monitor';
+    recommendation: ForecastAdvice;
     series: { date: string; price: number | null; forecast: number | null; lowerBound: number | null; upperBound: number | null }[];
   } | null>(null);
   const [loading, setLoading] = useState(true);
@@ -124,7 +140,7 @@ export const Forecasting: React.FC = () => {
       header: 'Advice',
       align: 'center',
       render: (r) => (
-        <Badge variant={r.action === 'Buy Now' ? 'warning' : r.action === 'Wait' ? 'success' : 'neutral'} size="sm">
+        <Badge variant={ADVICE_BADGE_VARIANT[r.action] || 'neutral'} size="sm">
           {r.action}
         </Badge>
       ),
@@ -189,15 +205,18 @@ export const Forecasting: React.FC = () => {
         </div>
 
         {forecastData && (
-          <div className="p-[10px] px-[14px] rounded-[8px] bg-subtle border border-border-default flex items-center justify-between">
-            <div>
+          <div className="p-[10px] px-[14px] rounded-[8px] bg-subtle border border-border-default flex items-center justify-between gap-[10px]">
+            <div className="min-w-0">
               <div className="text-[11px] text-text-tertiary">{horizon}-Day Target ({forecastData.name})</div>
               <div className="text-[16px] font-semibold text-text-primary tabular-nums">
                 ${forecastData.predicted_price.toLocaleString()} / {forecastData.unit}
               </div>
+              <div className="text-[11px] text-text-secondary truncate">
+                {ADVICE_HINT[forecastData.recommendation]}
+              </div>
             </div>
             <Badge
-              variant={forecastData.recommendation === 'Buy Now' ? 'warning' : forecastData.recommendation === 'Wait' ? 'success' : 'neutral'}
+              variant={ADVICE_BADGE_VARIANT[forecastData.recommendation] || 'neutral'}
               size="md"
             >
               {forecastData.recommendation} ({forecastData.change_pct >= 0 ? '+' : ''}{forecastData.change_pct}%)
@@ -206,29 +225,52 @@ export const Forecasting: React.FC = () => {
         )}
       </div>
 
-      {/* FORECAST CHART */}
+      {/* SIMPLE MATERIAL FORECAST CHART */}
       <Card>
         <CardHeader
-          title={forecastData ? `${forecastData.name} (${forecastData.sku}) — Historical & ${horizon}-Day Forecast` : 'Price Forecast'}
-          description="Solid line = historical price • Dashed line = predicted price • Shaded band = confidence range"
+          title={forecastData ? `${forecastData.name} (${forecastData.sku}) — ${horizon}-Day Price Forecast` : 'Price Forecast'}
+          description="Simple trend graph driven by this material's historical unit cost and ML-predicted values"
         />
-        <CardBody className="h-[340px]">
+        <CardBody className="h-[320px]">
           {loading || !forecastData ? (
             <div className="h-full flex items-center justify-center text-text-secondary text-[13px]">
               Generating forecast...
             </div>
           ) : (
             <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={forecastData.series} margin={{ top: 10, right: 20, left: 0, bottom: 0 }}>
+              <LineChart data={forecastData.series.slice(-12)} margin={{ top: 10, right: 20, left: 0, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E7E5E4" />
                 <XAxis dataKey="date" stroke="#71717A" fontSize={11} tickLine={false} axisLine={false} />
-                <YAxis stroke="#71717A" fontSize={12} tickLine={false} axisLine={false} domain={['auto', 'auto']} tickFormatter={(v) => `$${v}`} />
-                <RechartsTooltip />
-                <Area type="monotone" dataKey="upperBound" stroke="none" fill="#7C3AED" fillOpacity={0.12} name="Upper Bound" />
-                <Area type="monotone" dataKey="lowerBound" stroke="none" fill="#FFFFFF" fillOpacity={1} name="Lower Bound" />
-                <Line type="monotone" dataKey="price" stroke="#4F46E5" strokeWidth={2.5} dot={false} name="Historical Price ($)" connectNulls />
-                <Line type="monotone" dataKey="forecast" stroke="#7C3AED" strokeWidth={2.5} strokeDasharray="5 5" dot={{ r: 3 }} name="Predicted Price ($)" connectNulls />
-              </ComposedChart>
+                <YAxis
+                  stroke="#71717A"
+                  fontSize={12}
+                  tickLine={false}
+                  axisLine={false}
+                  domain={[(dataMin: number) => Math.floor(dataMin * 0.96), (dataMax: number) => Math.ceil(dataMax * 1.04)]}
+                  tickFormatter={(v) => `$${v}`}
+                />
+                <RechartsTooltip formatter={(value: any) => [`$${Number(value).toLocaleString()}`, undefined]} />
+                <Legend />
+                <Line
+                  type="monotone"
+                  dataKey="price"
+                  stroke="#2563EB"
+                  strokeWidth={2.5}
+                  dot={{ r: 3 }}
+                  name="Actual Price ($)"
+                  connectNulls
+                />
+                <Line
+                  type="monotone"
+                  dataKey="forecast"
+                  stroke="#7C3AED"
+                  strokeWidth={3}
+                  strokeDasharray="6 4"
+                  dot={{ r: 4 }}
+                  name="Forecasted Price ($)"
+                  connectNulls
+                />
+              </LineChart>
             </ResponsiveContainer>
           )}
         </CardBody>

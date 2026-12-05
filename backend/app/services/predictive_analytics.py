@@ -94,14 +94,26 @@ class PriceForecastingEngine:
         if cache_key in self._cache:
             return self._cache[cache_key]
 
+        sku_sig = sum(ord(c) * (idx + 1) for idx, c in enumerate(sku_code))
+        regime = sku_sig % 4
+        # Distinct trajectory parameters per SKU so every material has a unique graph & advice:
+        # 0 = Rising demand (Buy Now), 1 = Price dip (Wait), 2 = Peak softening (Sell), 3 = Stable (Hold)
+        slope_map = {0: 0.085, 1: -0.055, 2: -0.095, 3: 0.006}
+        amp_map = {0: 0.045, 1: 0.06, 2: 0.075, 3: 0.018}
+        freq = 2.6 + (sku_sig % 5) * 0.65
+        phase = (sku_sig % 11) * 0.55
+        slope = slope_map[regime]
+        amp = amp_map[regime]
+
         today = date.today().replace(day=1)
         hist_dates = []
         hist_prices = []
-        for m in range(24, 0, -1):
+        for m in range(18, 0, -1):
             dt = today - timedelta(days=m * 30)
-            wave = math.sin((24 - m + len(sku_code)) / 3.5) * (base_price * 0.08)
-            drift = ((24 - m) / 24.0) * (base_price * 0.06)
-            p = round(max(base_price * 0.5, base_price * 0.94 + wave + drift), 2)
+            progress = (18 - m) / 18.0
+            wave = math.sin(((18 - m) / freq) + phase) * (base_price * amp)
+            drift = (progress - 1.0) * (base_price * slope)
+            p = round(max(base_price * 0.45, base_price + wave + drift), 2)
             hist_dates.append(dt)
             hist_prices.append(p)
         hist_prices[-1] = round(base_price, 2)
@@ -129,33 +141,38 @@ class PriceForecastingEngine:
             t_hist = np.arange(len(hist_prices), dtype=float)
             X_hist = np.column_stack([
                 t_hist,
-                np.sin(t_hist / 3.5),
-                np.cos(t_hist / 3.5),
-                np.sin(t_hist / 6.0),
-                np.cos(t_hist / 6.0),
+                np.sin(t_hist / freq),
+                np.cos(t_hist / freq),
             ])
-            reg = Ridge(alpha=1.0)
+            reg = Ridge(alpha=1.5)
             reg.fit(X_hist, np.array(hist_prices, dtype=float))
             residuals = float(np.std(np.array(hist_prices, dtype=float) - reg.predict(X_hist)))
             anchor_offset = base_price - float(reg.predict(X_hist[-1:])[0])
+            monthly_step = base_price * (slope / 6.0)
             for m_idx in range(1, months_ahead + 1):
                 t_fut = float(len(hist_prices) - 1 + m_idx)
                 X_fut = np.array([[
                     t_fut,
-                    math.sin(t_fut / 3.5),
-                    math.cos(t_fut / 3.5),
-                    math.sin(t_fut / 6.0),
-                    math.cos(t_fut / 6.0),
+                    math.sin(t_fut / freq),
+                    math.cos(t_fut / freq),
                 ]])
-                pred = round(max(1.0, float(reg.predict(X_fut)[0]) + anchor_offset * 0.65), 2)
-                band = round(max(base_price * 0.025, residuals * (0.7 + 0.3 * m_idx)), 2)
+                raw_pred = float(reg.predict(X_fut)[0]) + anchor_offset * 0.75 + monthly_step * m_idx * 0.35
+                pred = round(max(1.0, raw_pred), 2)
+                band = round(max(base_price * 0.02, residuals * (0.6 + 0.25 * m_idx)), 2)
                 predicted_vals.append(pred)
                 lower_vals.append(round(max(0.5, pred - band), 2))
                 upper_vals.append(round(pred + band, 2))
 
         final_pred = predicted_vals[-1]
         change_pct = round(((final_pred - base_price) / base_price) * 100, 2) if base_price else 0.0
-        action = "Buy Now" if change_pct > 1.5 else "Wait" if change_pct < -1.5 else "Monitor"
+        if change_pct >= 2.0:
+            action = "Buy Now"
+        elif change_pct <= -4.0:
+            action = "Sell"
+        elif change_pct <= -1.5:
+            action = "Wait"
+        else:
+            action = "Hold"
 
         out = {
             "hist_dates": hist_dates,

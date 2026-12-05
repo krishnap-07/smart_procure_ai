@@ -195,6 +195,28 @@ def approve_purchase_order(
 
     po.status = "approved"
     po.approved_by = current_user.full_name or current_user.email
+    if po.inventory_item_id:
+        inv = db.query(Inventory).filter(Inventory.id == po.inventory_item_id).first()
+        if inv:
+            role_val = current_user.role.value if isinstance(current_user.role, UserRole) else str(current_user.role)
+            cur_stock = float(inv.current_stock)
+            db.add(
+                InventoryMovement(
+                    inventory_id=inv.id,
+                    sku=inv.item_code,
+                    item_name=inv.name,
+                    movement_type="ADJUSTMENT",
+                    quantity=float(po.quantity or 0),
+                    balance_before=cur_stock,
+                    balance_after=cur_stock,
+                    reference_type="purchase_order",
+                    reference_id=po.po_number,
+                    to_location=inv.warehouse_location,
+                    notes=f"PO {po.po_number} approved for {po.quantity} {po.unit} (awaiting delivery)",
+                    performed_by=current_user.full_name or current_user.email,
+                    user_role=role_val,
+                )
+            )
     _log_audit(db, current_user, "PO_APPROVE", po.po_number, f"Approved {po.po_number} (${po.total_amount:,.2f})")
     db.commit()
     db.refresh(po)

@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { PageHeader } from '../design-system/components/PageHeader';
+import { Card, CardHeader } from '../design-system/components/Card';
 import { DataTable } from '../design-system/components/DataTable';
 import { Button } from '../design-system/components/Button';
 import { Badge } from '../design-system/components/Badge';
@@ -257,7 +258,7 @@ export const Customers: React.FC = () => {
         }
       />
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-[16px]">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-[16px]">
         <StatCard
           label="Total Sales Orders"
           countTo={salesOrders.length}
@@ -265,10 +266,16 @@ export const Customers: React.FC = () => {
           icon={<ShoppingBag size={18} className="text-pink-600" />}
         />
         <StatCard
-          label="Pending / Approved"
-          countTo={salesOrders.filter((o) => o.status === 'pending' || o.status === 'approved').length}
+          label="Pending Orders"
+          countTo={salesOrders.filter((o) => o.status === 'pending').length}
           accentColor="#D97706"
           icon={<Truck size={18} className="text-amber-600" />}
+        />
+        <StatCard
+          label="Approved Orders"
+          countTo={salesOrders.filter((o) => o.status === 'approved').length}
+          accentColor="#0284C7"
+          icon={<CheckCircle2 size={18} className="text-sky-600" />}
         />
         <StatCard
           label="Customer Accounts"
@@ -281,18 +288,49 @@ export const Customers: React.FC = () => {
       <Tabs tabs={tabs} activeTab={activeTab} onChange={(id) => setActiveTab(id as 'orders' | 'accounts')} />
 
       {activeTab === 'orders' ? (
-        <DataTable
-          columns={soColumns}
-          data={salesOrders}
-          keyExtractor={(o) => String(o.id)}
-          searchableKey="customer_name"
-          searchPlaceholder="Search sales orders by customer..."
-          onRowClick={(o) => {
-            setSelectedSO(o);
-            setIsSoDrawerOpen(true);
-          }}
-          pageSize={10}
-        />
+        <div className="space-y-[20px]">
+          <Card>
+            <CardHeader
+              title={`Pending Sales Orders (${salesOrders.filter((o) => o.status === 'pending').length})`}
+              description="New customer orders awaiting manager review & approval"
+            />
+            <div className="p-[16px]">
+              <DataTable
+                columns={soColumns}
+                data={salesOrders.filter((o) => o.status === 'pending')}
+                keyExtractor={(o) => String(o.id)}
+                searchableKey="customer_name"
+                searchPlaceholder="Search pending orders by customer..."
+                onRowClick={(o) => {
+                  setSelectedSO(o);
+                  setIsSoDrawerOpen(true);
+                }}
+                pageSize={8}
+              />
+            </div>
+          </Card>
+
+          <Card>
+            <CardHeader
+              title={`Approved & Dispatched Orders (${salesOrders.filter((o) => o.status !== 'pending').length})`}
+              description="Orders approved for warehouse dispatch, transit, or completed delivery"
+            />
+            <div className="p-[16px]">
+              <DataTable
+                columns={soColumns}
+                data={salesOrders.filter((o) => o.status !== 'pending')}
+                keyExtractor={(o) => String(o.id)}
+                searchableKey="customer_name"
+                searchPlaceholder="Search approved orders by customer..."
+                onRowClick={(o) => {
+                  setSelectedSO(o);
+                  setIsSoDrawerOpen(true);
+                }}
+                pageSize={8}
+              />
+            </div>
+          </Card>
+        </div>
       ) : (
         <DataTable
           columns={customerColumns}
